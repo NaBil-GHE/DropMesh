@@ -64,7 +64,7 @@ export function detectDeviceInfo(): DeviceInfo {
   let browser = 'Browser';
   if (/Edg\//i.test(ua)) browser = 'Edge';
   else if (/OPR\//i.test(ua)) browser = 'Opera';
-  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Firefox/i.test(ua)) browser = 'Firefox';
   else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = 'Chrome';
   else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
 
@@ -80,30 +80,45 @@ export function detectDeviceInfo(): DeviceInfo {
   return { os, browser, deviceType, supportsFileSystemAccess };
 }
 
-const ROOM_CODE_REGEX = /^DRP-[A-HJ-NP-Z2-9]{4}$/;
+// 8 unambiguous chars (40 bits), formatted DRP-XXXX-XXXX
+const ROOM_CODE_REGEX = /^DRP-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
 
 export function normalizeRoomCode(input: string): string | null {
   const cleaned = input.trim().toUpperCase().replace(/[\s_-]+/g, '');
   let suffix: string;
-  if (cleaned.startsWith('DRP') && cleaned.length === 7) {
+  if (cleaned.startsWith('DRP') && cleaned.length === 11) {
     suffix = cleaned.slice(3);
-  } else if (cleaned.length === 4) {
+  } else if (cleaned.length === 8) {
     suffix = cleaned;
   } else {
     return null;
   }
-  const canonical = `DRP-${suffix}`;
+  const canonical = `DRP-${suffix.slice(0, 4)}-${suffix.slice(4, 8)}`;
   return ROOM_CODE_REGEX.test(canonical) ? canonical : null;
 }
 
 export function formatRoomCodeInput(raw: string): string {
-  const upper = raw.toUpperCase().replace(/[^A-Z0-9-]/g, '');
-  if (upper.startsWith('DRP-')) {
-    return upper.slice(0, 8);
+  const alnum = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!alnum) return '';
+  if (alnum.startsWith('DRP')) {
+    const rest = alnum.slice(3, 11);
+    if (rest.length === 0) return raw.endsWith('-') ? 'DRP-' : 'DRP';
+    if (rest.length <= 4) return `DRP-${rest}`;
+    return `DRP-${rest.slice(0, 4)}-${rest.slice(4, 8)}`;
   }
-  const alnum = upper.replace(/-/g, '');
-  if (alnum.startsWith('DRP') && alnum.length > 3) {
-    return `DRP-${alnum.slice(3, 7)}`;
-  }
-  return upper.slice(0, 8);
+  if (alnum.length <= 4) return alnum;
+  return `${alnum.slice(0, 4)}-${alnum.slice(4, 8)}`;
+}
+
+/**
+ * Sanitize untrusted remote filenames to a safe basename without path traversal or control chars.
+ */
+export function sanitizeFilename(raw: string): string {
+  const base = raw.split(/[\\/]/).pop() ?? '';
+  const cleaned = base
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 255);
+  return cleaned || 'download.bin';
 }

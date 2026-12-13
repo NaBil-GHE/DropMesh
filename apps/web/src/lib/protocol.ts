@@ -6,8 +6,14 @@ export const HIGH_WATER_MARK = 1024 * 1024; // 1 MB backpressure pause threshold
 export const LOW_WATER_MARK = 256 * 1024; // 256 KB bufferedAmountLowThreshold
 
 export const FILE_ID_LENGTH = 16;
+const FILE_ID_REGEX = /^[a-z0-9]{16}$/;
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/;
 const HEADER_SIZE = FILE_ID_LENGTH + 4 + 1; // 16B fileId + 4B uint32 chunkIndex + 1B flags
 export const FLAG_ENCRYPTED = 0x01;
+const MAX_CONTROL_MESSAGE_BYTES = 128 * 1024;
+const MAX_REASON_LENGTH = 256;
+const MAX_FILENAME_LENGTH = 512;
+const MAX_TEXT_SNIPPET_LENGTH = 64 * 1024;
 
 export type ControlMessage =
   | { type: 'peer-info'; device: DeviceInfo; passphraseEnabled: boolean }
@@ -64,7 +70,14 @@ export function serializeControlMessage(msg: ControlMessage): string {
   return JSON.stringify(msg);
 }
 
+function parseOptionalReason(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return value.slice(0, MAX_REASON_LENGTH);
+}
+
 export function parseControlMessage(raw: string): ControlMessage | null {
+  if (raw.length > MAX_CONTROL_MESSAGE_BYTES) return null;
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -77,62 +90,142 @@ export function parseControlMessage(raw: string): ControlMessage | null {
   switch (msg.type) {
     case 'peer-info': {
       if (!msg.device || typeof msg.device !== 'object') return null;
-      return msg as unknown as ControlMessage;
+      const d = msg.device as Record<string, unknown>;
+      if (
+        typeof d.os !== 'string' ||
+        typeof d.browser !== 'string' ||
+        (d.deviceType !== 'mobile' && d.deviceType !== 'tablet' && d.deviceType !== 'desktop')
+      ) {
+        return null;
+      }
+      return {
+        type: 'peer-info',
+        device: {
+          os: d.os.slice(0, 64),
+          browser: d.browser.slice(0, 64),
+          deviceType: d.deviceType,
+          supportsFileSystemAccess: Boolean(d.supportsFileSystemAccess),
+        },
+        passphraseEnabled: Boolean(msg.passphraseEnabled),
+      };
     }
+
     case 'file-offer': {
       if (
         typeof msg.fileId !== 'string' ||
-        msg.fileId.length !== FILE_ID_LENGTH ||
+        !FILE_ID_REGEX.test(msg.fileId) ||
         typeof msg.name !== 'string' ||
+        msg.name.length === 0 ||
+        msg.name.length > MAX_FILENAME_LENGTH ||
         typeof msg.size !== 'number' ||
+        !Number.isSafeInteger(msg.size) ||
         msg.size < 0 ||
         typeof msg.totalChunks !== 'number' ||
+        !Number.isSafeInteger(msg.totalChunks) ||
+        msg.totalChunks < 0 ||
         typeof msg.chunkSize !== 'number' ||
+        !Number.isSafeInteger(msg.chunkSize) ||
+        msg.chunkSize <= 0 ||
+        msg.chunkSize > CHUNK_SIZE * 4 ||
         typeof msg.encrypted !== 'boolean'
       ) {
         return null;
       }
-      return msg as unknown as ControlMessage;
+      const mimeType =
+        typeof msg.mimeType === 'string' && msg.mimeType.length <= 128
+          ? msg.mimeType
+          : 'application/octet-stream';
+      const saltB64 =
+        typeof msg.saltB64 === 'string' && msg.saltB64.length <= 64 ? msg.saltB64 : undefined;
+
+      return {
+        type: 'file-offer',
+        fileId: msg.fileId,
+        name: msg.name,
+        size: msg.size,
+        mimeType,
+        totalChunks: msg.totalChunks,
+        chunkSize: msg.chunkSize,
+        encrypted: msg.encrypted,
+        saltB64,
+      };
     }
+
     case 'file-accept':
     case 'file-pause':
-    case 'file-resume':
-    case 'file-cancel': {
-      if (typeof msg.fileId !== 'string' || msg.fileId.length !== FILE_ID_LENGTH) return null;
-      return msg as unknown as ControlMessage;
+    case 'file-resume': {
+      if (typeof msg.fileId !== 'string' || !FILE_ID_REGEX.test(msg.fileId)) return null;
+      return { type: msg.type, fileId: msg.fileId };
     }
+
+    case 'file-cancel': {
+      if (typeof msg.fileId !== 'string' || !FILE_ID_REGEX.test(msg.fileId)) return null;
+      return {
+        type: 'file-cancel',
+        fileId: msg.fileId,
+        reason: parseOptionalReason(msg.reason),
+      };
+    }
+
     case 'file-complete': {
       if (
         typeof msg.fileId !== 'string' ||
-        msg.fileId.length !== FILE_ID_LENGTH ||
+        !FILE_ID_REGEX.test(msg.fileId) ||
         typeof msg.sha256 !== 'string' ||
-        msg.sha256.length !== 64
+        !SHA256_HEX_REGEX.test(msg.sha256)
       ) {
         return null;
       }
-      return msg as unknown as ControlMessage;
+      return {
+        type: 'file-complete',
+        fileId: msg.fileId,
+        sha256: msg.sha256,
+      };
     }
+
     case 'file-verified': {
       if (
         typeof msg.fileId !== 'string' ||
-        msg.fileId.length !== FILE_ID_LENGTH ||
+        !FILE_ID_REGEX.test(msg.fileId) ||
         typeof msg.verified !== 'boolean'
       ) {
         return null;
       }
-      return msg as unknown as ControlMessage;
+      return {
+        type: 'file-verified',
+        fileId: msg.fileId,
+        verified: msg.verified,
+        reason: parseOptionalReason(msg.reason),
+      };
     }
+
     case 'text-message': {
       if (
         typeof msg.id !== 'string' ||
+        msg.id.length === 0 ||
+        msg.id.length > 64 ||
         typeof msg.text !== 'string' ||
+        msg.text.length > MAX_TEXT_SNIPPET_LENGTH * 2 ||
         typeof msg.encrypted !== 'boolean' ||
-        typeof msg.timestamp !== 'number'
+        typeof msg.timestamp !== 'number' ||
+        !Number.isFinite(msg.timestamp)
       ) {
         return null;
       }
-      return msg as unknown as ControlMessage;
+      const ivB64 = typeof msg.ivB64 === 'string' && msg.ivB64.length <= 64 ? msg.ivB64 : undefined;
+      const saltB64 =
+        typeof msg.saltB64 === 'string' && msg.saltB64.length <= 64 ? msg.saltB64 : undefined;
+      return {
+        type: 'text-message',
+        id: msg.id,
+        text: msg.text,
+        encrypted: msg.encrypted,
+        ivB64,
+        saltB64,
+        timestamp: msg.timestamp,
+      };
     }
+
     default:
       return null;
   }
@@ -153,10 +246,10 @@ export function encodeChunkFrame(params: {
   iv?: Uint8Array;
 }): ArrayBuffer {
   const { fileId, chunkIndex, payload, iv } = params;
-  const idBytes = textEncoder.encode(fileId);
-  if (idBytes.length !== FILE_ID_LENGTH) {
-    throw new Error(`fileId must be exactly ${FILE_ID_LENGTH} ASCII bytes`);
+  if (!FILE_ID_REGEX.test(fileId)) {
+    throw new Error(`fileId must be exactly ${FILE_ID_LENGTH} lowercase ASCII alphanumeric chars`);
   }
+  const idBytes = textEncoder.encode(fileId);
 
   const encrypted = iv !== undefined;
   if (encrypted && iv.length !== AES_GCM_IV_LENGTH) {
@@ -190,6 +283,9 @@ export function decodeChunkFrame(buffer: ArrayBuffer): DecodedChunkFrame {
   const view = new DataView(buffer);
 
   const fileId = textDecoder.decode(bytes.subarray(0, FILE_ID_LENGTH));
+  if (!FILE_ID_REGEX.test(fileId)) {
+    throw new Error('Invalid fileId in chunk frame');
+  }
   const chunkIndex = view.getUint32(FILE_ID_LENGTH, false);
   const flags = bytes[FILE_ID_LENGTH + 4];
   const encrypted = (flags & FLAG_ENCRYPTED) !== 0;

@@ -54,6 +54,8 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
+const MAX_PENDING_CANDIDATES = 128;
+
 export function resolveIceServers(): RTCIceServer[] {
   const raw = process.env.NEXT_PUBLIC_ICE_SERVERS?.trim();
   if (!raw) return DEFAULT_ICE_SERVERS;
@@ -211,7 +213,6 @@ export class DropMeshPeer {
 
       ws.onclose = () => {
         this.stopHeartbeat();
-        // If P2P DataChannel is already open, signaling closure doesn't interrupt transfer!
         if (this.stage === 'waiting' || this.stage === 'connecting') {
           this.fail({
             code: 'SIGNALING_CLOSED',
@@ -245,6 +246,8 @@ export class DropMeshPeer {
       }
 
       case 'peer-joined': {
+        // Only accept peer-joined while actively waiting for the initial peer
+        if (this.stage !== 'waiting') return;
         this.setStage('connecting');
         this.setupPeerConnection();
         this.startConnectTimeout();
@@ -264,6 +267,8 @@ export class DropMeshPeer {
       }
 
       case 'signal': {
+        // Ignore unsolicited signals once disconnected or idle
+        if (this.stage !== 'connecting' && this.stage !== 'connected') return;
         if (!msg.payload) return;
         if (!this.pc) {
           this.setupPeerConnection();
@@ -286,7 +291,7 @@ export class DropMeshPeer {
         } else if (msg.payload.kind === 'ice-candidate') {
           if (pc.remoteDescription) {
             await pc.addIceCandidate(msg.payload.candidate).catch(() => {});
-          } else {
+          } else if (this.pendingCandidates.length < MAX_PENDING_CANDIDATES) {
             this.pendingCandidates.push(msg.payload.candidate);
           }
         }
@@ -294,7 +299,7 @@ export class DropMeshPeer {
       }
 
       case 'peer-left': {
-        if (this.stage === 'connected') {
+        if (this.stage === 'connected' || this.stage === 'connecting') {
           this.callbacks.onError({
             code: 'PEER_DISCONNECTED',
             title: 'Peer disconnected',
@@ -306,7 +311,8 @@ export class DropMeshPeer {
           });
           this.setStage('disconnected');
           this.callbacks.onDataChannelClose();
-          this.closePeerOnly();
+          // Close signaling WS as well so no third party can silently re-pair
+          this.cleanup(true);
         } else if (msg.reason === 'expired') {
           this.fail({
             code: 'ROOM_EXPIRED',
@@ -314,6 +320,7 @@ export class DropMeshPeer {
             message: 'This room timed out after 10 minutes of inactivity.',
             hint: 'Create a fresh room to generate a new pairing code.',
           });
+          this.cleanup(true);
         }
         break;
       }
@@ -321,15 +328,15 @@ export class DropMeshPeer {
       case 'error': {
         const code = msg.code ?? 'SIGNALING_ERROR';
         const titleMap: Record<string, string> = {
-          ROOM_NOT_FOUND: 'Room not found',
-          ROOM_FULL: 'Room is full',
+          JOIN_FAILED: 'Unable to join room',
           ROOM_EXPIRED: 'Room expired',
           RATE_LIMITED: 'Too many requests',
         };
         const hintMap: Record<string, string> = {
-          ROOM_NOT_FOUND: 'Double-check the 4-character code (e.g. DRP-74K9) or ask the sender for a fresh code.',
-          ROOM_FULL: 'DropMesh rooms support two devices at a time. Create a new room for another transfer.',
-          ROOM_EXPIRED: 'Rooms automatically expire after 10 minutes of inactivity. Ask the sender to create a new room.',
+          JOIN_FAILED:
+            'Double-check the room code (e.g. DRP-74K9-M2P8) or ask the sender to create a fresh room.',
+          ROOM_EXPIRED:
+            'Rooms automatically expire after 10 minutes of inactivity. Ask the sender to create a new room.',
         };
         this.fail({
           code,
@@ -381,8 +388,7 @@ export class DropMeshPeer {
         this.fail({
           code: 'ICE_FAILED',
           title: 'Direct P2P connection blocked',
-          message:
-            'WebRTC could not establish a peer-to-peer route between these devices.',
+          message: 'WebRTC could not establish a peer-to-peer route between these devices.',
           hint: 'A strict corporate firewall or symmetric NAT may be blocking UDP. Connect both devices to the same Wi-Fi/LAN, disable VPN, or configure a TURN server via NEXT_PUBLIC_ICE_SERVERS.',
         });
       } else if (state === 'disconnected' && this.stage === 'connected') {
