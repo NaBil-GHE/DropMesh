@@ -1,0 +1,43 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "signaling": {
+      "root": "signaling",
+      "runtime": "node",
+      "entrypoint": "dist/index.js",
+      "buildCommand": "npm run build"
+    },
+    "web": {
+      "root": "web",
+      "framework": "nextjs",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "signaling",
+          "format": "url",
+          "env": "SIGNALING_URL"
+        }
+      ]
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/signaling",
+      "destination": {
+        "service": "signaling"
+      }
+    },
+    {
+      "source": "/signaling/(.*)",
+      "destination": {
+        "service": "signaling"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "web"
+      }
+    }
+  ]
+}

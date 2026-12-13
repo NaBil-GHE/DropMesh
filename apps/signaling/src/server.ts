@@ -99,7 +99,8 @@ export function createSignalingServer(config: SignalingServerConfig) {
       res.setHeader('Vary', 'Origin');
     }
 
-    if (req.method === 'GET' && req.url === '/health') {
+    const pathname = (req.url ?? '/').split('?')[0];
+    if (req.method === 'GET' && (pathname === '/health' || pathname === '/signaling/health')) {
       const body = JSON.stringify({
         status: 'ok',
         service: 'dropmesh-signaling',
