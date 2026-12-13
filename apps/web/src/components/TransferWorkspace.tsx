@@ -9,8 +9,11 @@ import {
   Clipboard,
   Copy,
   Download,
+  Eye,
   FileUp,
+  FolderUp,
   HardDriveDownload,
+  Loader2,
   Lock,
   Pause,
   Play,
@@ -18,9 +21,12 @@ import {
   ShieldAlert,
   Unplug,
   X,
+  Zap,
 } from 'lucide-react';
+import { FilePreviewModal } from './FilePreviewModal';
 import { formatBytes, formatEta, formatSpeed, type DeviceInfo } from '@/lib/format';
 import type { ClipboardItem, TransferItem } from '@/lib/transferEngine';
+import { buildFolderZip, extractDroppedFilesAndFolders } from '@/lib/zipBuilder';
 
 interface TransferWorkspaceProps {
   roomCode: string | null;
@@ -60,18 +66,26 @@ export function TransferWorkspace({
   onDisconnect,
 }: TransferWorkspaceProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [packingFolder, setPackingFolder] = useState(false);
+  const [previewItem, setPreviewItem] = useState<TransferItem | null>(null);
   const [mobileSection, setMobileSection] = useState<'files' | 'clipboard'>('files');
   const [snippetInput, setSnippetInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingPassphrase, setEditingPassphrase] = useState(false);
 
-  const handleDrop = (e: React.DragEvent) => {
+  const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
-    const files = Array.from(e.dataTransfer.files);
-    if (files.length > 0) {
-      onSendFiles(files);
+    setPackingFolder(true);
+    try {
+      const files = await extractDroppedFilesAndFolders(e.dataTransfer);
+      if (files.length > 0) {
+        onSendFiles(files);
+      }
+    } finally {
+      setPackingFolder(false);
     }
   };
 
@@ -81,6 +95,25 @@ export function TransferWorkspace({
       onSendFiles(files);
     }
     e.target.value = '';
+  };
+
+  const handleFolderChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
+    setPackingFolder(true);
+    try {
+      const firstRel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+      const folderName = firstRel.split('/')[0] || 'folder';
+      const entries = files.map((file) => ({
+        path: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+        file,
+      }));
+      const zipFile = await buildFolderZip(folderName, entries);
+      onSendFiles([zipFile]);
+    } finally {
+      setPackingFolder(false);
+    }
   };
 
   const handleSnippetSubmit = (e: React.FormEvent) => {
@@ -204,7 +237,7 @@ export function TransferWorkspace({
               setIsDragging(true);
             }}
             onDragLeave={() => setIsDragging(false)}
-            onDrop={handleDrop}
+            onDrop={(e) => void handleDrop(e)}
             onClick={() => fileInputRef.current?.click()}
             role="button"
             tabIndex={0}
@@ -214,7 +247,7 @@ export function TransferWorkspace({
                 fileInputRef.current?.click();
               }
             }}
-            className={`rounded-xl border-2 border-dashed p-7 sm:p-9 text-center transition-colors cursor-pointer ${
+            className={`rounded-xl border-2 border-dashed p-7 sm:p-8 text-center transition-colors cursor-pointer ${
               isDragging
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                 : 'border-[var(--border-strong)] bg-[var(--bg-surface)] hover:border-[var(--accent)]/70'
@@ -228,15 +261,53 @@ export function TransferWorkspace({
               data-testid="file-input"
               className="hidden"
             />
+            <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              // @ts-expect-error webkitdirectory is standard in Chromium/Safari/Firefox
+              webkitdirectory=""
+              onChange={(e) => void handleFolderChange(e)}
+              data-testid="folder-input"
+              className="hidden"
+            />
             <div className="w-11 h-11 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center mx-auto">
-              <FileUp className="w-5 h-5" />
+              {packingFolder ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : (
+                <FileUp className="w-5 h-5" />
+              )}
             </div>
             <p className="mt-3 text-base font-medium text-[var(--ink-primary)]">
-              Drop files here or click to select
+              {packingFolder ? 'Packing folder into ZIP archive...' : 'Drop files or folders here'}
             </p>
             <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-              No server size limit · 64 KB flow-controlled chunks · SHA-256 verified
+              Multi-lane WebRTC · Folder ZIP-on-the-fly · SHA-256 verified
             </p>
+            <div className="mt-4 flex items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  fileInputRef.current?.click();
+                }}
+                className="px-3.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-xs font-semibold cursor-pointer"
+              >
+                Select Files
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  folderInputRef.current?.click();
+                }}
+                data-testid="select-folder-btn"
+                className="px-3.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-[var(--ink-primary)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FolderUp className="w-3.5 h-3.5" />
+                Select Folder
+              </button>
+            </div>
           </div>
 
           {/* Transfer Queue */}
@@ -318,6 +389,12 @@ export function TransferWorkspace({
                                 <span className="inline-flex items-center gap-1 text-[var(--accent)]">
                                   <Lock className="w-3 h-3" />
                                   AES-GCM
+                                </span>
+                              )}
+                              {item.lanesUsed > 1 && item.status === 'transferring' && (
+                                <span className="inline-flex items-center gap-1 text-[var(--accent)]">
+                                  <Zap className="w-3 h-3" />
+                                  {item.lanesUsed} lanes
                                 </span>
                               )}
                             </div>
@@ -403,6 +480,18 @@ export function TransferWorkspace({
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               Verified
                             </span>
+                          )}
+
+                          {item.status === 'completed' && item.previewKind && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewItem(item)}
+                              data-testid="preview-file-btn"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-xs font-medium text-[var(--ink-primary)] cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Preview
+                            </button>
                           )}
 
                           {item.status === 'completed' && item.downloadUrl && (
@@ -560,6 +649,10 @@ export function TransferWorkspace({
           </div>
         </aside>
       </div>
+
+      {previewItem && (
+        <FilePreviewModal item={previewItem} onClose={() => setPreviewItem(null)} />
+      )}
     </div>
   );
 }

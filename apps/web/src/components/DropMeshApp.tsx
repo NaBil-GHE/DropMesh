@@ -7,6 +7,11 @@ import { Header } from './Header';
 import { PairingWorkspace } from './PairingWorkspace';
 import { TransferWorkspace } from './TransferWorkspace';
 import { detectDeviceInfo, normalizeRoomCode, type DeviceInfo } from '@/lib/format';
+import {
+  notifyInBackground,
+  playTone,
+  requestBrowserNotificationPermission,
+} from '@/lib/notifications';
 import { TransferEngine, type ClipboardItem, type TransferItem } from '@/lib/transferEngine';
 import {
   DropMeshPeer,
@@ -21,6 +26,7 @@ export function DropMeshApp() {
   const initialNormalizedRoom = normalizeRoomCode(initialRoomParam) ?? '';
 
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [alertsEnabled, setAlertsEnabled] = useState(true);
   const [stage, setStage] = useState<ConnectionStage>('idle');
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [transportMode, setTransportMode] = useState<TransportMode>('unknown');
@@ -35,6 +41,8 @@ export function DropMeshApp() {
   const engineRef = useRef<TransferEngine | null>(null);
   const passphraseRef = useRef(passphrase);
   passphraseRef.current = passphrase;
+  const alertsEnabledRef = useRef(alertsEnabled);
+  alertsEnabledRef.current = alertsEnabled;
 
   useEffect(() => {
     setLocalDevice(detectDeviceInfo());
@@ -48,6 +56,22 @@ export function DropMeshApp() {
     } else {
       document.documentElement.setAttribute('data-theme', 'dark');
     }
+    const storedAlerts = window.localStorage.getItem('dropmesh-alerts');
+    if (storedAlerts === 'off') {
+      setAlertsEnabled(false);
+    }
+  }, []);
+
+  const toggleAlerts = useCallback(() => {
+    setAlertsEnabled((prev) => {
+      const next = !prev;
+      window.localStorage.setItem('dropmesh-alerts', next ? 'on' : 'off');
+      if (next) {
+        void requestBrowserNotificationPermission();
+        playTone('clipboard');
+      }
+      return next;
+    });
   }, []);
 
   const toggleTheme = useCallback(() => {
@@ -96,6 +120,17 @@ export function DropMeshApp() {
     const engine = new TransferEngine(peer, {
       onTransfersChange: (items) => setTransfers(items),
       onClipboardChange: (items) => setClipboardItems(items),
+      onEvent: (kind, detail) => {
+        if (!alertsEnabledRef.current) return;
+        playTone(kind);
+        if (kind === 'offer') {
+          notifyInBackground('DropMesh — Incoming file', detail);
+        } else if (kind === 'complete') {
+          notifyInBackground('DropMesh — Transfer verified', `${detail} is ready to save.`);
+        } else if (kind === 'clipboard') {
+          notifyInBackground('DropMesh — Clipboard snippet', detail);
+        }
+      },
     });
 
     peerRef.current = peer;
@@ -139,6 +174,8 @@ export function DropMeshApp() {
         passphraseActive={passphrase.trim().length > 0}
         theme={theme}
         onToggleTheme={toggleTheme}
+        alertsEnabled={alertsEnabled}
+        onToggleAlerts={toggleAlerts}
       />
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">

@@ -1,6 +1,8 @@
 'use client';
 
 import {
+  Bell,
+  BellOff,
   Laptop,
   Lock,
   Moon,
@@ -21,6 +23,8 @@ interface HeaderProps {
   passphraseActive: boolean;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
+  alertsEnabled: boolean;
+  onToggleAlerts: () => void;
 }
 
 export function Header({
@@ -30,6 +34,8 @@ export function Header({
   passphraseActive,
   theme,
   onToggleTheme,
+  alertsEnabled,
+  onToggleAlerts,
 }: HeaderProps) {
   const statusConfig = (() => {
     switch (stage) {
@@ -149,6 +155,20 @@ export function Header({
               <Wifi className="w-3 h-3 hidden sm:inline" />
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={onToggleAlerts}
+            aria-label={alertsEnabled ? 'Mute sound and notifications' : 'Enable sound and notifications'}
+            title={alertsEnabled ? 'Alerts on (sound + background notifications)' : 'Alerts muted'}
+            className={`w-9 h-9 rounded-md border flex items-center justify-center transition-colors cursor-pointer ${
+              alertsEnabled
+                ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-well)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+            }`}
+          >
+            {alertsEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+          </button>
 
           <button
             type="button"
