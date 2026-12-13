@@ -21,6 +21,7 @@ import {
 import { formatBytes, formatEta, formatSpeed, normalizeRoomCode, sanitizeFilename } from './format';
 import { TransferEngine, type ClipboardItem, type TransferItem } from './transferEngine';
 import type { DropMeshPeer } from './webrtc';
+import { buildFolderZip, crc32 } from './zipBuilder';
 
 function createMockPeer() {
   const sentControls: unknown[] = [];
@@ -289,5 +290,75 @@ describe('Formatting, filename sanitization & room code utilities', () => {
     expect(normalizeRoomCode('DRP-74K9')).toBeNull();
     expect(sanitizeFilename('../../etc/passwd')).toBe('passwd');
     expect(sanitizeFilename('...hidden\x00.html')).toBe('hidden.html');
+  });
+});
+
+describe('Folder Drop ZIP builder & parallel lane chunk reordering', () => {
+  it('computes standard IEEE 802.3 CRC-32 and builds a valid STORE ZIP archive', async () => {
+    expect(crc32(new TextEncoder().encode('123456789'))).toBe(0xcbf43926);
+
+    const f1 = new File(['hello world'], 'hello.txt', { type: 'text/plain' });
+    const f2 = new File(['nested content'], 'sub.md', { type: 'text/markdown' });
+    const zip = await buildFolderZip('my-folder', [
+      { path: 'my-folder/hello.txt', file: f1 },
+      { path: 'my-folder/../nested/sub.md', file: f2 },
+    ]);
+
+    expect(zip.name).toBe('my-folder.zip');
+    expect(zip.type).toBe('application/zip');
+    const buf = new Uint8Array(await zip.arrayBuffer());
+    const view = new DataView(buf.buffer);
+    // Local file header signature PK\x03\x04
+    expect(view.getUint32(0, true)).toBe(0x04034b50);
+    // End of central directory signature PK\x05\x06 at tail
+    expect(view.getUint32(buf.byteLength - 22, true)).toBe(0x06054b50);
+    // Entry count = 2
+    expect(view.getUint16(buf.byteLength - 12, true)).toBe(2);
+  });
+
+  it('reassembles out-of-order parallel lane chunks within reorder window and builds safe text preview', async () => {
+    const { peer } = createMockPeer();
+    let transfers: TransferItem[] = [];
+    const engine = new TransferEngine(peer, {
+      onTransfersChange: (t) => (transfers = t),
+      onClipboardChange: () => {},
+    });
+
+    const chunk0 = new TextEncoder().encode('Hello ');
+    const chunk1 = new TextEncoder().encode('Parallel!');
+    const full = new Uint8Array([...chunk0, ...chunk1]);
+    const sha256 = crypto.createHash('sha256').update(full).digest('hex');
+
+    engine.handleControlMessage({
+      type: 'file-offer',
+      fileId: 'dddddddddddddddd',
+      name: 'notes.md',
+      size: full.byteLength,
+      mimeType: 'text/markdown',
+      totalChunks: 2,
+      chunkSize: CHUNK_SIZE,
+      encrypted: false,
+    });
+    expect(engine.acceptIncoming('dddddddddddddddd')).toBe(true);
+
+    // Deliver chunk 1 BEFORE chunk 0 (simulating parallel WebRTC lanes)
+    engine.handleBinaryMessage(
+      encodeChunkFrame({ fileId: 'dddddddddddddddd', chunkIndex: 1, payload: chunk1 }),
+    );
+    engine.handleBinaryMessage(
+      encodeChunkFrame({ fileId: 'dddddddddddddddd', chunkIndex: 0, payload: chunk0 }),
+    );
+    engine.handleControlMessage({
+      type: 'file-complete',
+      fileId: 'dddddddddddddddd',
+      sha256,
+    });
+
+    await new Promise((r) => setTimeout(r, 40));
+    const item = transfers.find((t) => t.id === 'dddddddddddddddd');
+    expect(item?.status).toBe('completed');
+    expect(item?.verified).toBe(true);
+    expect(item?.previewKind).toBe('text');
+    expect(item?.previewText).toBe('Hello Parallel!');
   });
 });

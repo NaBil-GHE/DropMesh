@@ -265,7 +265,6 @@ export function TransferWorkspace({
               ref={folderInputRef}
               type="file"
               multiple
-              // @ts-expect-error webkitdirectory is standard in Chromium/Safari/Firefox
               webkitdirectory=""
               onChange={(e) => void handleFolderChange(e)}
               data-testid="folder-input"

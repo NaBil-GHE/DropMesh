@@ -458,9 +458,6 @@ export class TransferEngine {
       ...this.clipboardItems,
     ].slice(0, MAX_CLIPBOARD_ITEMS);
     this.callbacks.onClipboardChange(this.clipboardItems);
-    if (!error) {
-      this.callbacks.onEvent?.('clipboard', 'New clipboard snippet');
-    }
   }
 
   handleControlMessage(msg: ControlMessage): void {
