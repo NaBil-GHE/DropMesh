@@ -75,23 +75,10 @@ export function resolveIceServers(): RTCIceServer[] {
 
 export function resolveSignalingUrl(): string {
   const configured = process.env.NEXT_PUBLIC_SIGNALING_URL?.trim();
-  if (configured) {
-    if (configured.startsWith('/') && typeof window !== 'undefined') {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${proto}//${window.location.host}${configured}`;
-    }
-    return configured;
-  }
+  if (configured) return configured;
   if (typeof window !== 'undefined') {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const isLocalStandalone =
-      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
-      window.location.port === '3000';
-    if (isLocalStandalone) {
-      return `${proto}//${window.location.hostname}:8080`;
-    }
-    // Same-origin mounted signaling path (e.g., Vercel Services `/signaling` rewrite)
-    return `${proto}//${window.location.host}/signaling`;
+    return `${proto}//${window.location.hostname}:8080`;
   }
   return 'ws://localhost:8080';
 }
