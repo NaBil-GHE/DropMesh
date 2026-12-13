@@ -12,7 +12,9 @@ import {
   playTone,
   requestBrowserNotificationPermission,
 } from '@/lib/notifications';
+import type { EmojiSas } from '@/lib/sas';
 import { TransferEngine, type ClipboardItem, type TransferItem } from '@/lib/transferEngine';
+import { WakeLockController } from '@/lib/wakeLock';
 import {
   DropMeshPeer,
   type ConnectionError,
@@ -32,6 +34,7 @@ export function DropMeshApp() {
   const [transportMode, setTransportMode] = useState<TransportMode>('unknown');
   const [error, setError] = useState<ConnectionError | null>(null);
   const [peerDevice, setPeerDevice] = useState<DeviceInfo | null>(null);
+  const [sas, setSas] = useState<EmojiSas | null>(null);
   const [localDevice, setLocalDevice] = useState<DeviceInfo | null>(null);
   const [passphrase, setPassphrase] = useState('');
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
@@ -39,6 +42,7 @@ export function DropMeshApp() {
 
   const peerRef = useRef<DropMeshPeer | null>(null);
   const engineRef = useRef<TransferEngine | null>(null);
+  const wakeLockRef = useRef<WakeLockController | null>(null);
   const passphraseRef = useRef(passphrase);
   passphraseRef.current = passphrase;
   const alertsEnabledRef = useRef(alertsEnabled);
@@ -46,8 +50,19 @@ export function DropMeshApp() {
 
   useEffect(() => {
     setLocalDevice(detectDeviceInfo());
-    if (initialRoomParam && typeof window !== 'undefined') {
-      window.history.replaceState({}, '', window.location.pathname);
+    // Extract optional #key= fragment (never sent to server) and scrub both ?room= and #key= from history
+    if (typeof window !== 'undefined') {
+      if (window.location.hash && window.location.hash.length > 1) {
+        const hashParams = new URLSearchParams(window.location.hash.slice(1));
+        const keyFromHash = hashParams.get('key');
+        if (keyFromHash) {
+          setPassphrase(keyFromHash);
+          engineRef.current?.setPassphrase(keyFromHash);
+        }
+      }
+      if (initialRoomParam || window.location.hash) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
     }
     const stored = window.localStorage.getItem('dropmesh-theme');
     if (stored === 'light' || stored === 'dark') {
@@ -93,6 +108,7 @@ export function DropMeshApp() {
       },
       onRoomCode: (code) => setRoomCode(code),
       onTransportMode: (mode) => setTransportMode(mode),
+      onSasChange: (nextSas) => setSas(nextSas),
       onError: (err) => setError(err),
       onControlMessage: (msg) => {
         if (msg.type === 'peer-info') {
@@ -135,12 +151,26 @@ export function DropMeshApp() {
 
     peerRef.current = peer;
     engineRef.current = engine;
+    const wl = new WakeLockController();
+    wakeLockRef.current = wl;
+    const onVisibility = () => void wl.handleVisibilityChange();
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      void wl.setActive(false);
       engine.reset();
       peer.disconnect();
     };
   }, []);
+
+  // Automatically hold Screen Wake Lock while any transfer is actively streaming
+  useEffect(() => {
+    const hasActiveTransfer = transfers.some(
+      (t) => t.status === 'transferring' || t.status === 'verifying',
+    );
+    void wakeLockRef.current?.setActive(hasActiveTransfer);
+  }, [transfers]);
 
   const handlePassphraseChange = useCallback((value: string) => {
     setPassphrase(value);
@@ -171,6 +201,7 @@ export function DropMeshApp() {
         stage={stage}
         transportMode={transportMode}
         peerDevice={peerDevice}
+        sas={sas}
         passphraseActive={passphrase.trim().length > 0}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -193,6 +224,7 @@ export function DropMeshApp() {
             onSendFiles={(files) => engineRef.current?.enqueueFiles(files)}
             onAcceptIncoming={(id) => engineRef.current?.acceptIncoming(id)}
             onDeclineIncoming={(id) => engineRef.current?.declineIncoming(id)}
+            onClearCompleted={() => engineRef.current?.clearCompleted()}
             onPause={(id) => engineRef.current?.pauseTransfer(id)}
             onResume={(id) => engineRef.current?.resumeTransfer(id)}
             onCancel={(id) => engineRef.current?.cancelTransfer(id)}

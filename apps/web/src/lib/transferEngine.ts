@@ -848,6 +848,19 @@ export class TransferEngine {
     this.emitTransfers();
   }
 
+  clearCompleted(): void {
+    for (const [id, item] of this.transfers.entries()) {
+      if (item.status === 'completed' || item.status === 'cancelled' || item.status === 'error') {
+        if (item.downloadUrl) URL.revokeObjectURL(item.downloadUrl);
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        this.transfers.delete(id);
+        this.outgoingJobs.delete(id);
+        this.retainedBlobIds = this.retainedBlobIds.filter((rid) => rid !== id);
+      }
+    }
+    this.emitTransfers();
+  }
+
   reset(): void {
     this.abortAllInProgress('Session reset');
     for (const item of this.transfers.values()) {

@@ -5,6 +5,7 @@ import QRCode from 'qrcode';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  Camera,
   Check,
   Copy,
   Eye,
@@ -13,9 +14,12 @@ import {
   Loader2,
   Lock,
   QrCode as QrIcon,
+  Sparkles,
   X,
 } from 'lucide-react';
+import { QrScannerModal } from './QrScannerModal';
 import { formatRoomCodeInput, normalizeRoomCode } from '@/lib/format';
+import { generateStrongPassphrase, parsePairingPayload } from '@/lib/sas';
 import type { ConnectionStage } from '@/lib/webrtc';
 
 interface PairingWorkspaceProps {
@@ -49,6 +53,7 @@ export function PairingWorkspace({
   const [copiedLink, setCopiedLink] = useState(false);
   const [showPassphrase, setShowPassphrase] = useState(false);
   const [showPassphrasePanel, setShowPassphrasePanel] = useState(false);
+  const [showScanner, setShowScanner] = useState(false);
 
   useEffect(() => {
     if (initialJoinCode) {
@@ -57,9 +62,12 @@ export function PairingWorkspace({
     }
   }, [initialJoinCode]);
 
+  const trimmedPassphrase = passphrase.trim();
   const shareUrl =
     typeof window !== 'undefined' && roomCode
-      ? `${window.location.origin}/?room=${encodeURIComponent(roomCode)}`
+      ? `${window.location.origin}/?room=${encodeURIComponent(roomCode)}${
+          trimmedPassphrase ? `#key=${encodeURIComponent(trimmedPassphrase)}` : ''
+        }`
       : '';
 
   useEffect(() => {
@@ -105,6 +113,22 @@ export function PairingWorkspace({
     }
     setJoinValidationError(null);
     onJoinRoom(normalized);
+  };
+
+  const handleQrScanned = (raw: string) => {
+    setShowScanner(false);
+    const { roomCode: scannedRoom, key } = parsePairingPayload(raw);
+    if (key) {
+      onPassphraseChange(key);
+    }
+    const normalized = scannedRoom ? normalizeRoomCode(scannedRoom) : null;
+    if (normalized) {
+      setJoinInput(normalized);
+      setJoinValidationError(null);
+      onJoinRoom(normalized);
+    } else {
+      setJoinValidationError('Scanned QR code did not contain a valid DropMesh room code.');
+    }
   };
 
   const isWaiting = stage === 'waiting' && Boolean(roomCode);
@@ -334,21 +358,34 @@ export function PairingWorkspace({
                 )}
               </div>
 
-              <button
-                type="submit"
-                disabled={isConnecting || !joinInput.trim()}
-                data-testid="join-room-btn"
-                className="w-full py-3 px-4 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50 text-[var(--ink-primary)] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                {isConnecting ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Connecting...
-                  </>
-                ) : (
-                  'Connect to Room'
-                )}
-              </button>
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="submit"
+                  disabled={isConnecting || !joinInput.trim()}
+                  data-testid="join-room-btn"
+                  className="flex-1 py-3 px-4 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50 text-[var(--ink-primary)] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  {isConnecting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Connecting...
+                    </>
+                  ) : (
+                    'Connect to Room'
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowScanner(true)}
+                  disabled={isConnecting}
+                  data-testid="scan-qr-btn"
+                  title="Scan QR code with camera"
+                  className="py-3 px-3.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-[var(--ink-primary)] text-sm font-medium flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                >
+                  <Camera className="w-4 h-4 text-[var(--accent)]" />
+                  <span className="hidden sm:inline">Scan QR</span>
+                </button>
+              </div>
             </form>
           </div>
 
@@ -411,6 +448,18 @@ export function PairingWorkspace({
                 {showPassphrase ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                onPassphraseChange(generateStrongPassphrase());
+                setShowPassphrase(true);
+              }}
+              title="Generate random 95-bit key (auto-embedded in QR #fragment, never sent to server)"
+              className="px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Generate
+            </button>
             {passphrase && (
               <button
                 type="button"
@@ -423,6 +472,10 @@ export function PairingWorkspace({
           </div>
         )}
       </div>
+
+      {showScanner && (
+        <QrScannerModal onScan={handleQrScanned} onClose={() => setShowScanner(false)} />
+      )}
     </div>
   );
 }

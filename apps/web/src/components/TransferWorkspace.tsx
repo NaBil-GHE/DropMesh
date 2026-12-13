@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -19,6 +19,7 @@ import {
   Play,
   Send,
   ShieldAlert,
+  Trash2,
   Unplug,
   X,
   Zap,
@@ -39,6 +40,7 @@ interface TransferWorkspaceProps {
   onSendFiles: (files: File[]) => void;
   onAcceptIncoming: (fileId: string) => void;
   onDeclineIncoming: (fileId: string) => void;
+  onClearCompleted: () => void;
   onPause: (fileId: string) => void;
   onResume: (fileId: string) => void;
   onCancel: (fileId: string) => void;
@@ -58,6 +60,7 @@ export function TransferWorkspace({
   onSendFiles,
   onAcceptIncoming,
   onDeclineIncoming,
+  onClearCompleted,
   onPause,
   onResume,
   onCancel,
@@ -68,12 +71,63 @@ export function TransferWorkspace({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [windowDragActive, setWindowDragActive] = useState(false);
   const [packingFolder, setPackingFolder] = useState(false);
   const [previewItem, setPreviewItem] = useState<TransferItem | null>(null);
   const [mobileSection, setMobileSection] = useState<'files' | 'clipboard'>('files');
   const [snippetInput, setSnippetInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingPassphrase, setEditingPassphrase] = useState(false);
+
+  // Full-window drag-and-drop overlay so users can drop files/folders anywhere on screen
+  useEffect(() => {
+    let dragDepth = 0;
+    const onDragEnter = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        dragDepth++;
+        setWindowDragActive(true);
+      }
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        e.preventDefault();
+      }
+    };
+    const onDragLeave = () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) setWindowDragActive(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      dragDepth = 0;
+      setWindowDragActive(false);
+      if (!e.dataTransfer) return;
+      setPackingFolder(true);
+      void extractDroppedFilesAndFolders(e.dataTransfer)
+        .then((files) => {
+          if (files.length > 0) onSendFiles(files);
+        })
+        .finally(() => setPackingFolder(false));
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [onSendFiles]);
+
+  const completedBytes = transfers
+    .filter((t) => t.status === 'completed')
+    .reduce((sum, t) => sum + t.size, 0);
+  const hasClearable = transfers.some(
+    (t) => t.status === 'completed' || t.status === 'cancelled' || t.status === 'error',
+  );
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -311,11 +365,25 @@ export function TransferWorkspace({
 
           {/* Transfer Queue */}
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[var(--ink-primary)]">Transfers</h3>
-              <span className="font-mono-num text-xs text-[var(--ink-muted)]">
-                {transfers.length} {transfers.length === 1 ? 'item' : 'items'}
-              </span>
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-sm font-semibold text-[var(--ink-primary)]">Transfers</h3>
+                <span className="font-mono-num text-xs text-[var(--ink-muted)]">
+                  {transfers.length} {transfers.length === 1 ? 'item' : 'items'}
+                  {completedBytes > 0 ? ` · ${formatBytes(completedBytes)} verified` : ''}
+                </span>
+              </div>
+              {hasClearable && (
+                <button
+                  type="button"
+                  onClick={onClearCompleted}
+                  data-testid="clear-completed-btn"
+                  className="text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Clear completed
+                </button>
+              )}
             </div>
 
             {transfers.length === 0 ? (
@@ -648,6 +716,18 @@ export function TransferWorkspace({
           </div>
         </aside>
       </div>
+
+      {windowDragActive && (
+        <div className="fixed inset-0 z-40 bg-[var(--bg-canvas)]/85 backdrop-blur-sm border-4 border-dashed border-[var(--accent)] m-3 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
+          <FileUp className="w-12 h-12 text-[var(--accent)]" />
+          <p className="mt-3 text-lg font-semibold text-[var(--ink-primary)]">
+            Drop files or folders anywhere to send
+          </p>
+          <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+            Folders are automatically zipped on the fly
+          </p>
+        </div>
+      )}
 
       {previewItem && (
         <FilePreviewModal item={previewItem} onClose={() => setPreviewItem(null)} />

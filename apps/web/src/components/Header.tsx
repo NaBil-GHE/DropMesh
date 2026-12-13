@@ -14,12 +14,14 @@ import {
   Wifi,
 } from 'lucide-react';
 import type { DeviceInfo } from '@/lib/format';
+import type { EmojiSas } from '@/lib/sas';
 import type { ConnectionStage, TransportMode } from '@/lib/webrtc';
 
 interface HeaderProps {
   stage: ConnectionStage;
   transportMode: TransportMode;
   peerDevice: DeviceInfo | null;
+  sas: EmojiSas | null;
   passphraseActive: boolean;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
@@ -31,6 +33,7 @@ export function Header({
   stage,
   transportMode,
   peerDevice,
+  sas,
   passphraseActive,
   theme,
   onToggleTheme,
@@ -118,6 +121,18 @@ export function Header({
               <PeerIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
               <span>
                 {peerDevice.os} · {peerDevice.browser}
+              </span>
+            </div>
+          )}
+
+          {stage === 'connected' && sas && (
+            <div
+              data-testid="emoji-sas-badge"
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] text-xs text-[var(--ink-primary)]"
+              title={`DTLS fingerprint verification (${sas.shortHex}) — confirm both devices show the exact same 4 emojis`}
+            >
+              <span className="tracking-widest" aria-label="Verification emojis">
+                {sas.emojis.join('')}
               </span>
             </div>
           )}
