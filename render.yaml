@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: dropmesh-signaling
+    runtime: node
+    rootDir: apps/signaling
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: ROOM_TTL_MS
+        value: "600000"
+      - key: RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      - key: RATE_LIMIT_MAX_CONNECTIONS
+        value: "30"
+      - key: RATE_LIMIT_MAX_MESSAGES
+        value: "120"
+      - key: RATE_LIMIT_MAX_FAILED_JOINS
+        value: "10"

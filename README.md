@@ -130,6 +130,16 @@ npm run build
      [{"urls":["stun:stun.l.google.com:19302"]},{"urls":["turn:turn.example.com:3478"],"username":"user","credential":"secret"}]
      ```
 
+### Self-Hosting with Docker Compose
+
+Run both `apps/signaling` and `apps/web` with one command:
+
+```bash
+docker compose up --build
+```
+
+For Render one-click Blueprint deployment of `apps/signaling`, use the included [`render.yaml`](render.yaml).
+
 ---
 
 ## License
