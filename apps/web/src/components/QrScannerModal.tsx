@@ -17,9 +17,21 @@ interface QrScannerModalProps {
 }
 
 export function QrScannerModal({ onScan, onClose }: QrScannerModalProps) {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('Starting camera...');
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, []);
 
   useEffect(() => {
     let stopped = false;
@@ -91,51 +103,46 @@ export function QrScannerModal({ onScan, onClose }: QrScannerModalProps) {
   }, [onScan]);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialogRef}
       aria-label="Scan DropMesh QR code"
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={onClose}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
+      className="m-auto w-full max-w-md p-0 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)] backdrop:bg-black/75 backdrop:backdrop-blur-sm overflow-hidden"
     >
-      <div
-        className="w-full max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
-            <Camera className="w-4 h-4 text-[var(--accent)]" />
-            Scan QR Code
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close QR scanner"
-            className="p-1 rounded text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+      <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between">
+        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
+          <Camera className="w-4 h-4 text-[var(--accent)]" />
+          Scan QR Code
         </div>
-
-        <div className="p-4 space-y-3">
-          {error ? (
-            <p className="text-sm text-[var(--danger)] leading-relaxed">{error}</p>
-          ) : (
-            <>
-              <div className="relative rounded-lg overflow-hidden bg-black aspect-square border border-[var(--border-subtle)]">
-                <video
-                  ref={videoRef}
-                  playsInline
-                  muted
-                  className="w-full h-full object-cover"
-                />
-                <div className="pointer-events-none absolute inset-10 border-2 border-[var(--accent)]/80 rounded-lg" />
-              </div>
-              <p className="text-xs text-center text-[var(--ink-secondary)]">{status}</p>
-            </>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close QR scanner"
+          className="p-1 rounded text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
       </div>
-    </div>
+
+      <div className="p-4 space-y-3">
+        {error ? (
+          <p className="text-sm text-[var(--danger)] leading-relaxed">{error}</p>
+        ) : (
+          <>
+            <div className="relative rounded-lg overflow-hidden bg-black aspect-square border border-[var(--border-subtle)]">
+              <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
+              <div className="pointer-events-none absolute inset-10 border-2 border-[var(--accent)]/80 rounded-lg" />
+            </div>
+            <p className="text-xs text-center text-[var(--ink-secondary)]">{status}</p>
+          </>
+        )}
+      </div>
+    </dialog>
   );
 }

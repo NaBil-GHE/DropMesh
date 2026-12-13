@@ -231,12 +231,16 @@ export function TransferWorkspace({
 
       {editingPassphrase && (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <label htmlFor="session-passphrase-input" className="sr-only">
+            Shared AES-256-GCM passphrase
+          </label>
           <input
+            id="session-passphrase-input"
             type="password"
             value={passphrase}
             onChange={(e) => onPassphraseChange(e.target.value)}
             placeholder="Shared AES-256-GCM passphrase (must match peer)"
-            className="flex-1 px-3 py-2 rounded-lg bg-[var(--bg-well)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-sm text-[var(--ink-primary)]"
+            className="flex-1 px-3 py-2 rounded-lg bg-[var(--bg-well)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-base sm:text-sm text-[var(--ink-primary)]"
           />
           <button
             type="button"
@@ -292,16 +296,7 @@ export function TransferWorkspace({
             }}
             onDragLeave={() => setIsDragging(false)}
             onDrop={(e) => void handleDrop(e)}
-            onClick={() => fileInputRef.current?.click()}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                fileInputRef.current?.click();
-              }
-            }}
-            className={`rounded-xl border-2 border-dashed p-7 sm:p-8 text-center transition-colors cursor-pointer ${
+            className={`rounded-xl border-2 border-dashed p-7 sm:p-8 text-center transition-colors ${
               isDragging
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                 : 'border-[var(--border-strong)] bg-[var(--bg-surface)] hover:border-[var(--accent)]/70'
@@ -326,7 +321,7 @@ export function TransferWorkspace({
             />
             <div className="w-11 h-11 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center mx-auto">
               {packingFolder ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
+                <Loader2 className="w-5 h-5 animate-spin motion-reduce:animate-none" />
               ) : (
                 <FileUp className="w-5 h-5" />
               )}
@@ -335,25 +330,19 @@ export function TransferWorkspace({
               {packingFolder ? 'Packing folder into ZIP archive...' : 'Drop files or folders here'}
             </p>
             <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-              Multi-lane WebRTC · Folder ZIP-on-the-fly · SHA-256 verified
+              Large files stream across parallel lanes; folders zip automatically with SHA-256 verification.
             </p>
             <div className="mt-4 flex items-center justify-center gap-2.5">
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  fileInputRef.current?.click();
-                }}
+                onClick={() => fileInputRef.current?.click()}
                 className="px-3.5 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-xs font-semibold cursor-pointer"
               >
                 Select Files
               </button>
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  folderInputRef.current?.click();
-                }}
+                onClick={() => folderInputRef.current?.click()}
                 data-testid="select-folder-btn"
                 className="px-3.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-[var(--ink-primary)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >
@@ -580,14 +569,16 @@ export function TransferWorkspace({
                         <div className="flex items-center gap-3">
                           <div className="flex-1 h-1.5 rounded-full bg-[var(--bg-well)] overflow-hidden">
                             <div
-                              className={`h-full transition-all duration-150 ${
+                              className={`h-full w-full origin-left transition-transform duration-150 motion-reduce:transition-none ${
                                 item.status === 'completed'
                                   ? 'bg-[var(--ok)]'
                                   : item.status === 'paused'
                                     ? 'bg-[var(--warn)]'
                                     : 'bg-[var(--accent)]'
                               }`}
-                              style={{ width: `${Math.min(100, Math.max(0, item.progress))}%` }}
+                              style={{
+                                transform: `scaleX(${Math.min(1, Math.max(0, item.progress / 100))})`,
+                              }}
                             />
                           </div>
                           <span className="font-mono-num text-xs text-[var(--ink-secondary)] w-11 text-right">
@@ -635,7 +626,11 @@ export function TransferWorkspace({
             onSubmit={handleSnippetSubmit}
             className="p-3.5 border-b border-[var(--border-subtle)] space-y-2.5"
           >
+            <label htmlFor="clipboard-snippet-input" className="sr-only">
+              Encrypted clipboard snippet to send to peer
+            </label>
             <textarea
+              id="clipboard-snippet-input"
               value={snippetInput}
               onChange={(e) => setSnippetInput(e.target.value)}
               onKeyDown={(e) => {
@@ -650,7 +645,7 @@ export function TransferWorkspace({
               placeholder="Paste a link, command, or note to send directly..."
               rows={3}
               data-testid="clipboard-input"
-              className="w-full px-3 py-2 rounded-lg bg-[var(--bg-well)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] resize-none"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--bg-well)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-base sm:text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] resize-none"
             />
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-[var(--ink-muted)]">Ctrl+Enter to send</span>

@@ -45,13 +45,13 @@ export function Header({
       case 'waiting':
         return {
           label: 'Waiting for peer',
-          dotClass: 'bg-[var(--warn)] animate-pulse',
+          dotClass: 'bg-[var(--warn)] motion-safe:animate-pulse',
           pillClass: 'border-[var(--warn)]/35 bg-[var(--warn-soft)] text-[var(--warn)]',
         };
       case 'connecting':
         return {
           label: 'Connecting (ICE/DTLS)',
-          dotClass: 'bg-[var(--warn)] animate-pulse',
+          dotClass: 'bg-[var(--warn)] motion-safe:animate-pulse',
           pillClass: 'border-[var(--warn)]/35 bg-[var(--warn-soft)] text-[var(--warn)]',
         };
       case 'connected': {

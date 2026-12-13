@@ -10,11 +10,11 @@ import {
   Copy,
   Eye,
   EyeOff,
+  KeyRound,
   Link2,
   Loader2,
   Lock,
   QrCode as QrIcon,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { QrScannerModal } from './QrScannerModal';
@@ -431,13 +431,17 @@ export function PairingWorkspace({
         {showPassphrasePanel && (
           <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row gap-2.5">
             <div className="relative flex-1">
+              <label htmlFor="pairing-passphrase-input" className="sr-only">
+                Optional shared passphrase for AES-256-GCM encryption
+              </label>
               <input
+                id="pairing-passphrase-input"
                 type={showPassphrase ? 'text' : 'password'}
                 value={passphrase}
                 onChange={(e) => onPassphraseChange(e.target.value)}
                 placeholder="Enter shared passphrase (leave blank for standard DTLS E2EE)"
                 autoComplete="off"
-                className="w-full px-3.5 py-2 pr-10 rounded-lg bg-[var(--bg-well)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                className="w-full px-3.5 py-2 pr-10 rounded-lg bg-[var(--bg-well)] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-base sm:text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
               />
               <button
                 type="button"
@@ -457,7 +461,7 @@ export function PairingWorkspace({
               title="Generate random 95-bit key (auto-embedded in QR #fragment, never sent to server)"
               className="px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
-              <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <KeyRound className="w-3.5 h-3.5 text-[var(--accent)]" />
               Generate
             </button>
             {passphrase && (
