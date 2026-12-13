@@ -1,0 +1,19 @@
+{
+  "name": "dropmesh",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n SIGNAL,WEB -c cyan,green \"npm run dev --workspace=apps/signaling\" \"npm run dev --workspace=apps/web\"",
+    "dev:signaling": "npm run dev --workspace=apps/signaling",
+    "dev:web": "npm run dev --workspace=apps/web",
+    "build": "npm run build --workspace=apps/signaling && npm run build --workspace=apps/web",
+    "typecheck": "npm run typecheck --workspace=apps/signaling && npm run typecheck --workspace=apps/web",
+    "test": "npm run test --workspace=apps/signaling && npm run test --workspace=apps/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
