@@ -3,7 +3,8 @@ import { normalizeRoomCode } from './types.js';
 
 // Unambiguous Crockford-like alphabet (no 0/O, 1/I)
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const CODE_SUFFIX_LENGTH = 4;
+// 8 chars from 32-char alphabet = 32^8 = 40 bits of entropy (1,099,511,627,776 codes)
+const CODE_SUFFIX_LENGTH = 8;
 const MAX_PEERS_PER_ROOM = 2;
 
 export interface PeerHandle<T = unknown> {
@@ -16,27 +17,36 @@ export interface PeerHandle<T = unknown> {
 export interface Room<T = unknown> {
   code: string;
   peers: PeerHandle<T>[];
+  paired: boolean;
   createdAt: number;
   lastActivity: number;
 }
 
 export interface RoomManagerOptions {
   ttlMs?: number;
+  maxLifetimeMs?: number;
   maxRooms?: number;
 }
 
 export type JoinRoomResult<T> =
   | { ok: true; room: Room<T>; peer: PeerHandle<T>; existingPeer: PeerHandle<T> }
-  | { ok: false; code: 'ROOM_NOT_FOUND' | 'ROOM_FULL' | 'ROOM_EXPIRED' | 'ALREADY_IN_ROOM'; message: string };
+  | {
+      ok: false;
+      code: 'JOIN_FAILED' | 'ALREADY_IN_ROOM';
+      message: string;
+      expiredPeers?: PeerHandle<T>[];
+    };
 
 export class RoomManager<T = unknown> {
   private readonly rooms = new Map<string, Room<T>>();
   private readonly peerToRoom = new Map<string, string>();
   private readonly ttlMs: number;
+  private readonly maxLifetimeMs: number;
   private readonly maxRooms: number;
 
   constructor(options: RoomManagerOptions = {}) {
     this.ttlMs = options.ttlMs ?? 10 * 60 * 1000;
+    this.maxLifetimeMs = options.maxLifetimeMs ?? this.ttlMs * 3;
     this.maxRooms = options.maxRooms ?? 10_000;
   }
 
@@ -52,6 +62,10 @@ export class RoomManager<T = unknown> {
     return this.peerToRoom.size;
   }
 
+  private isExpired(room: Room<T>, now: number): boolean {
+    return now - room.lastActivity > this.ttlMs || now - room.createdAt > this.maxLifetimeMs;
+  }
+
   generateRoomCode(): string {
     for (let attempt = 0; attempt < 32; attempt++) {
       const bytes = crypto.randomBytes(CODE_SUFFIX_LENGTH);
@@ -59,7 +73,7 @@ export class RoomManager<T = unknown> {
       for (let i = 0; i < CODE_SUFFIX_LENGTH; i++) {
         suffix += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
       }
-      const code = `DRP-${suffix}`;
+      const code = `DRP-${suffix.slice(0, 4)}-${suffix.slice(4, 8)}`;
       if (!this.rooms.has(code)) {
         return code;
       }
@@ -71,7 +85,9 @@ export class RoomManager<T = unknown> {
     peerId: string,
     socket: T,
     now: number = Date.now(),
-  ): { ok: true; room: Room<T>; peer: PeerHandle<T> } | { ok: false; code: 'ALREADY_IN_ROOM' | 'INTERNAL_ERROR'; message: string } {
+  ):
+    | { ok: true; room: Room<T>; peer: PeerHandle<T> }
+    | { ok: false; code: 'ALREADY_IN_ROOM' | 'INTERNAL_ERROR'; message: string } {
     if (this.peerToRoom.has(peerId)) {
       return {
         ok: false,
@@ -101,6 +117,7 @@ export class RoomManager<T = unknown> {
     const room: Room<T> = {
       code,
       peers: [peer],
+      paired: false,
       createdAt: now,
       lastActivity: now,
     };
@@ -111,6 +128,10 @@ export class RoomManager<T = unknown> {
     return { ok: true, room, peer };
   }
 
+  /**
+   * Join an existing waiting room. Returns uniform JOIN_FAILED errors across
+   * missing, expired, full, or already-paired rooms to prevent state oracles.
+   */
   joinRoom(
     rawRoomCode: string,
     peerId: string,
@@ -129,8 +150,8 @@ export class RoomManager<T = unknown> {
     if (!code) {
       return {
         ok: false,
-        code: 'ROOM_NOT_FOUND',
-        message: 'Invalid room code format. Expected format like DRP-74K9.',
+        code: 'JOIN_FAILED',
+        message: 'Unable to join room. Verify the code or ask the sender for a fresh room.',
       };
     }
 
@@ -138,25 +159,27 @@ export class RoomManager<T = unknown> {
     if (!room) {
       return {
         ok: false,
-        code: 'ROOM_NOT_FOUND',
-        message: 'Room not found. Verify the code or ask the sender to create a new room.',
+        code: 'JOIN_FAILED',
+        message: 'Unable to join room. Verify the code or ask the sender for a fresh room.',
       };
     }
 
-    if (now - room.lastActivity > this.ttlMs) {
+    if (this.isExpired(room, now)) {
+      const expiredPeers = [...room.peers];
       this.deleteRoom(code);
       return {
         ok: false,
-        code: 'ROOM_EXPIRED',
-        message: 'This room has expired due to inactivity.',
+        code: 'JOIN_FAILED',
+        message: 'Unable to join room. Verify the code or ask the sender for a fresh room.',
+        expiredPeers,
       };
     }
 
-    if (room.peers.length >= MAX_PEERS_PER_ROOM) {
+    if (room.paired || room.peers.length >= MAX_PEERS_PER_ROOM) {
       return {
         ok: false,
-        code: 'ROOM_FULL',
-        message: 'This room already has two connected peers.',
+        code: 'JOIN_FAILED',
+        message: 'Unable to join room. Verify the code or ask the sender for a fresh room.',
       };
     }
 
@@ -165,8 +188,8 @@ export class RoomManager<T = unknown> {
       this.deleteRoom(code);
       return {
         ok: false,
-        code: 'ROOM_NOT_FOUND',
-        message: 'Room is no longer active.',
+        code: 'JOIN_FAILED',
+        message: 'Unable to join room. Verify the code or ask the sender for a fresh room.',
       };
     }
 
@@ -177,19 +200,35 @@ export class RoomManager<T = unknown> {
       role: 'joiner',
     };
     room.peers.push(peer);
+    room.paired = true;
     room.lastActivity = now;
     this.peerToRoom.set(peerId, code);
 
     return { ok: true, room, peer, existingPeer };
   }
 
+  /**
+   * Resolve the paired counterpart for signal forwarding.
+   * Verifies room expiry first and only refreshes `lastActivity` when a valid counterpart exists.
+   */
   getCounterpart(peerId: string, now: number = Date.now()): PeerHandle<T> | null {
     const code = this.peerToRoom.get(peerId);
     if (!code) return null;
     const room = this.rooms.get(code);
     if (!room) return null;
+
+    if (this.isExpired(room, now)) {
+      this.deleteRoom(code);
+      return null;
+    }
+
+    const counterpart = room.peers.find((p) => p.id !== peerId) ?? null;
+    if (!counterpart) {
+      return null;
+    }
+
     room.lastActivity = now;
-    return room.peers.find((p) => p.id !== peerId) ?? null;
+    return counterpart;
   }
 
   getRoomForPeer(peerId: string): Room<T> | null {
@@ -198,6 +237,10 @@ export class RoomManager<T = unknown> {
     return this.rooms.get(code) ?? null;
   }
 
+  /**
+   * Remove a peer from its room. Once a room has been paired, any peer departure
+   * permanently closes and deletes the room so no third party can reuse the code.
+   */
   removePeer(peerId: string): { roomCode: string; remainingPeers: PeerHandle<T>[] } | null {
     const code = this.peerToRoom.get(peerId);
     if (!code) return null;
@@ -206,12 +249,15 @@ export class RoomManager<T = unknown> {
     const room = this.rooms.get(code);
     if (!room) return null;
 
-    room.peers = room.peers.filter((p) => p.id !== peerId);
-    const remainingPeers = [...room.peers];
+    const remainingPeers = room.peers.filter((p) => p.id !== peerId);
 
-    if (room.peers.length === 0) {
+    if (remainingPeers.length === 0 || room.paired) {
+      for (const remaining of remainingPeers) {
+        this.peerToRoom.delete(remaining.id);
+      }
       this.rooms.delete(code);
     } else {
+      room.peers = remainingPeers;
       room.lastActivity = Date.now();
     }
 
@@ -219,12 +265,12 @@ export class RoomManager<T = unknown> {
   }
 
   /**
-   * Sweep idle rooms older than `ttlMs`. Returns expired rooms so the server can notify peers.
+   * Sweep expired rooms (idle > ttlMs or age > maxLifetimeMs).
    */
   cleanupExpired(now: number = Date.now()): Room<T>[] {
     const expired: Room<T>[] = [];
     for (const [code, room] of this.rooms.entries()) {
-      if (now - room.lastActivity > this.ttlMs) {
+      if (this.isExpired(room, now)) {
         expired.push(room);
         this.deleteRoom(code);
       }

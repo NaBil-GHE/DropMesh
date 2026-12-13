@@ -3,7 +3,10 @@ node_modules
 dist
 coverage
 .env
-.env.local
+.env.*
+!.env.example
+*.pem
+*.key
 *.log
 .DS_Store
 next-env.d.ts

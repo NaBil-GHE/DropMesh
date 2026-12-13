@@ -8,14 +8,20 @@ import { parseClientMessage, type ServerMessage } from './types.js';
 export interface SignalingServerConfig {
   port: number;
   allowedOrigins: string[];
+  trustProxy?: boolean;
   roomTtlMs: number;
   rateLimitWindowMs: number;
   rateLimitMaxConnections: number;
   rateLimitMaxMessages: number;
+  rateLimitMaxFailedJoins?: number;
+  maxTotalConnections?: number;
+  maxConnectionsPerIp?: number;
+  idleSocketTimeoutMs?: number;
   cleanupIntervalMs?: number;
 }
 
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024;
+const MAX_IP_LENGTH = 64;
 
 export function isOriginAllowed(origin: string | undefined, allowedOrigins: string[]): boolean {
   if (allowedOrigins.length === 0 || allowedOrigins.includes('*')) {
@@ -27,12 +33,25 @@ export function isOriginAllowed(origin: string | undefined, allowedOrigins: stri
   return allowedOrigins.includes(origin);
 }
 
-function getClientIp(req: IncomingMessage): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0].trim();
+/**
+ * Extract client IP safely:
+ * - By default (`trustProxy = false`), uses `req.socket.remoteAddress` so clients cannot spoof XFF.
+ * - When `trustProxy = true` (behind a single trusted edge proxy like Render/Railway),
+ *   uses the rightmost X-Forwarded-For entry appended by the trusted proxy.
+ */
+export function getClientIp(req: IncomingMessage, trustProxy: boolean = false): string {
+  if (trustProxy) {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.length > 0) {
+      const parts = forwarded.split(',');
+      const rightmost = parts[parts.length - 1]?.trim();
+      if (rightmost && rightmost.length <= MAX_IP_LENGTH) {
+        return rightmost;
+      }
+    }
   }
-  return req.socket.remoteAddress ?? 'unknown';
+  const remote = req.socket.remoteAddress ?? 'unknown';
+  return remote.length > MAX_IP_LENGTH ? remote.slice(0, MAX_IP_LENGTH) : remote;
 }
 
 function sendJson(ws: WebSocket, msg: ServerMessage): void {
@@ -41,20 +60,39 @@ function sendJson(ws: WebSocket, msg: ServerMessage): void {
   }
 }
 
+interface TrackedWebSocket extends WebSocket {
+  _isAlive?: () => boolean;
+  _markDead?: () => void;
+  _lastMessageAt?: number;
+  _clientIp?: string;
+}
+
 export function createSignalingServer(config: SignalingServerConfig) {
+  const trustProxy = config.trustProxy ?? false;
+  const maxTotalConnections = config.maxTotalConnections ?? 2_000;
+  const maxConnectionsPerIp = config.maxConnectionsPerIp ?? 10;
+  const idleSocketTimeoutMs = config.idleSocketTimeoutMs ?? config.roomTtlMs;
+
   const roomManager = new RoomManager<WebSocket>({ ttlMs: config.roomTtlMs });
   const connectionLimiter = new SlidingWindowRateLimiter({
     windowMs: config.rateLimitWindowMs,
     maxRequests: config.rateLimitMaxConnections,
   });
-  const messageLimiter = new SlidingWindowRateLimiter({
+  const ipMessageLimiter = new SlidingWindowRateLimiter({
     windowMs: config.rateLimitWindowMs,
     maxRequests: config.rateLimitMaxMessages,
   });
+  const failedJoinLimiter = new SlidingWindowRateLimiter({
+    windowMs: config.rateLimitWindowMs,
+    maxRequests: config.rateLimitMaxFailedJoins ?? 10,
+  });
 
-  const startedAt = Date.now();
+  const activeConnsByIp = new Map<string, number>();
 
   const server = http.createServer((req: IncomingMessage, res: ServerResponse) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+
     const origin = req.headers.origin;
     if (origin && isOriginAllowed(origin, config.allowedOrigins)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -65,9 +103,6 @@ export function createSignalingServer(config: SignalingServerConfig) {
       const body = JSON.stringify({
         status: 'ok',
         service: 'dropmesh-signaling',
-        uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
-        activeRooms: roomManager.activeRoomCount,
-        activePeers: roomManager.activePeerCount,
         timestamp: new Date().toISOString(),
       });
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -85,6 +120,8 @@ export function createSignalingServer(config: SignalingServerConfig) {
   });
 
   server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {});
+
     const origin = req.headers.origin;
     if (!isOriginAllowed(origin, config.allowedOrigins)) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
@@ -92,7 +129,20 @@ export function createSignalingServer(config: SignalingServerConfig) {
       return;
     }
 
-    const ip = getClientIp(req);
+    if (wss.clients.size >= maxTotalConnections) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const ip = getClientIp(req, trustProxy);
+    const currentIpConns = activeConnsByIp.get(ip) ?? 0;
+    if (currentIpConns >= maxConnectionsPerIp) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
     if (!connectionLimiter.consume(ip)) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
       socket.destroy();
@@ -100,19 +150,26 @@ export function createSignalingServer(config: SignalingServerConfig) {
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
+      (ws as TrackedWebSocket)._clientIp = ip;
+      activeConnsByIp.set(ip, (activeConnsByIp.get(ip) ?? 0) + 1);
       wss.emit('connection', ws, req);
     });
   });
 
-  wss.on('connection', (ws: WebSocket) => {
+  wss.on('connection', (rawWs: WebSocket) => {
+    const ws = rawWs as TrackedWebSocket;
     const peerId = crypto.randomUUID();
+    const clientIp = ws._clientIp ?? 'unknown';
     let isAlive = true;
+    ws._lastMessageAt = Date.now();
 
     ws.on('pong', () => {
       isAlive = true;
     });
 
     ws.on('message', (data, isBinary) => {
+      ws._lastMessageAt = Date.now();
+
       if (isBinary) {
         sendJson(ws, {
           type: 'error',
@@ -122,7 +179,7 @@ export function createSignalingServer(config: SignalingServerConfig) {
         return;
       }
 
-      if (!messageLimiter.consume(peerId)) {
+      if (!ipMessageLimiter.consume(clientIp)) {
         sendJson(ws, {
           type: 'error',
           code: 'RATE_LIMITED',
@@ -166,10 +223,29 @@ export function createSignalingServer(config: SignalingServerConfig) {
         case 'join-room': {
           const result = roomManager.joinRoom(msg.roomCode, peerId, ws);
           if (!result.ok) {
+            if (result.expiredPeers) {
+              for (const expiredPeer of result.expiredPeers) {
+                sendJson(expiredPeer.socket, { type: 'peer-left', reason: 'expired' });
+                sendJson(expiredPeer.socket, {
+                  type: 'error',
+                  code: 'ROOM_EXPIRED',
+                  message: 'Room expired due to inactivity.',
+                });
+                expiredPeer.socket.close(1000, 'Room expired');
+              }
+            }
+            if (result.code === 'JOIN_FAILED' && !failedJoinLimiter.consume(clientIp)) {
+              sendJson(ws, {
+                type: 'error',
+                code: 'RATE_LIMITED',
+                message: 'Too many failed room join attempts. Please wait a minute and try again.',
+              });
+              return;
+            }
             sendJson(ws, { type: 'error', code: result.code, message: result.message });
             return;
           }
-          // Notify joiner (non-initiator) and creator (initiator)
+
           sendJson(ws, {
             type: 'room-joined',
             roomCode: result.room.code,
@@ -213,7 +289,13 @@ export function createSignalingServer(config: SignalingServerConfig) {
     });
 
     ws.on('close', () => {
-      messageLimiter.delete(peerId);
+      const remaining = (activeConnsByIp.get(clientIp) ?? 1) - 1;
+      if (remaining <= 0) {
+        activeConnsByIp.delete(clientIp);
+      } else {
+        activeConnsByIp.set(clientIp, remaining);
+      }
+
       const removed = roomManager.removePeer(peerId);
       if (removed) {
         for (const peer of removed.remainingPeers) {
@@ -226,16 +308,16 @@ export function createSignalingServer(config: SignalingServerConfig) {
       // Handled by close event
     });
 
-    // Attach heartbeat flag for interval sweep
-    (ws as WebSocket & { _isAlive?: () => boolean; _markDead?: () => void })._isAlive = () => isAlive;
-    (ws as WebSocket & { _markDead?: () => void })._markDead = () => {
+    ws._isAlive = () => isAlive;
+    ws._markDead = () => {
       isAlive = false;
     };
   });
 
-  // Periodic room TTL sweep + rate limiter prune + WebSocket keepalive ping
+  // Periodic room TTL sweep + rate limiter prune + idle/keepalive termination
   const cleanupTimer = setInterval(() => {
-    const expiredRooms = roomManager.cleanupExpired();
+    const now = Date.now();
+    const expiredRooms = roomManager.cleanupExpired(now);
     for (const room of expiredRooms) {
       for (const peer of room.peers) {
         sendJson(peer.socket, { type: 'peer-left', reason: 'expired' });
@@ -244,18 +326,24 @@ export function createSignalingServer(config: SignalingServerConfig) {
           code: 'ROOM_EXPIRED',
           message: 'Room expired due to inactivity.',
         });
+        peer.socket.close(1000, 'Room expired');
       }
     }
-    connectionLimiter.prune();
-    messageLimiter.prune();
+    connectionLimiter.prune(now);
+    ipMessageLimiter.prune(now);
+    failedJoinLimiter.prune(now);
 
-    for (const client of wss.clients) {
-      const tracked = client as WebSocket & { _isAlive?: () => boolean; _markDead?: () => void };
-      if (tracked._isAlive && !tracked._isAlive()) {
+    for (const rawClient of wss.clients) {
+      const client = rawClient as TrackedWebSocket;
+      if (client._isAlive && !client._isAlive()) {
         client.terminate();
         continue;
       }
-      tracked._markDead?.();
+      if (client._lastMessageAt && now - client._lastMessageAt > idleSocketTimeoutMs) {
+        client.close(1000, 'Idle timeout');
+        continue;
+      }
+      client._markDead?.();
       client.ping();
     }
   }, config.cleanupIntervalMs ?? 30_000);
