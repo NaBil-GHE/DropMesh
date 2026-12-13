@@ -4,6 +4,7 @@ import {
   serializeControlMessage,
   type ControlMessage,
 } from './protocol';
+import { deriveEmojiSas, extractSdpFingerprint, type EmojiSas } from './sas';
 
 export type ConnectionStage =
   | 'idle'
@@ -41,6 +42,7 @@ export interface PeerConnectionCallbacks {
   onStageChange: (stage: ConnectionStage) => void;
   onRoomCode: (roomCode: string | null) => void;
   onTransportMode: (mode: TransportMode) => void;
+  onSasChange?: (sas: EmojiSas | null) => void;
   onError: (error: ConnectionError | null) => void;
   onControlMessage: (msg: ControlMessage) => void;
   onBinaryMessage: (data: ArrayBuffer) => void;
@@ -441,6 +443,7 @@ export class DropMeshPeer {
       this.clearConnectTimeout();
       this.callbacks.onError(null);
       this.setStage('connected');
+      this.emitSas();
       void this.detectTransportMode();
       this.callbacks.onDataChannelOpen();
     };
@@ -494,6 +497,14 @@ export class DropMeshPeer {
       }
     };
     this.parallelLanes.push(lane);
+  }
+
+  private emitSas(): void {
+    if (!this.pc) return;
+    const localFp = extractSdpFingerprint(this.pc.localDescription?.sdp);
+    const remoteFp = extractSdpFingerprint(this.pc.remoteDescription?.sdp);
+    const sas = deriveEmojiSas(localFp, remoteFp);
+    this.callbacks.onSasChange?.(sas);
   }
 
   private async detectTransportMode(): Promise<void> {
@@ -620,6 +631,7 @@ export class DropMeshPeer {
       this.ws = null;
     }
     this.callbacks.onTransportMode('unknown');
+    this.callbacks.onSasChange?.(null);
     if (resetRoom) {
       this.roomCode = null;
       this.callbacks.onRoomCode(null);
