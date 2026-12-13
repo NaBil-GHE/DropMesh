@@ -55,6 +55,7 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
 ];
 
 const MAX_PENDING_CANDIDATES = 128;
+const PARALLEL_LANE_LABELS = ['dropmesh-lane-1', 'dropmesh-lane-2'] as const;
 
 export function resolveIceServers(): RTCIceServer[] {
   const raw = process.env.NEXT_PUBLIC_ICE_SERVERS?.trim();
@@ -84,6 +85,7 @@ export class DropMeshPeer {
   private ws: WebSocket | null = null;
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
+  private parallelLanes: RTCDataChannel[] = [];
   private pendingCandidates: RTCIceCandidateInit[] = [];
   private isInitiator = false;
   private roomCode: string | null = null;
@@ -95,6 +97,22 @@ export class DropMeshPeer {
 
   getDataChannel(): RTCDataChannel | null {
     return this.dc;
+  }
+
+  /**
+   * Returns all currently open binary-capable DataChannels (primary + parallel lanes).
+   */
+  getOpenBinaryChannels(): RTCDataChannel[] {
+    const open: RTCDataChannel[] = [];
+    if (this.dc && this.dc.readyState === 'open') {
+      open.push(this.dc);
+    }
+    for (const lane of this.parallelLanes) {
+      if (lane.readyState === 'open') {
+        open.push(lane);
+      }
+    }
+    return open;
   }
 
   getRoomCode(): string | null {
@@ -254,6 +272,10 @@ export class DropMeshPeer {
         if (this.isInitiator && this.pc) {
           const dc = this.pc.createDataChannel('dropmesh-data', { ordered: true });
           this.attachDataChannel(dc);
+          for (const label of PARALLEL_LANE_LABELS) {
+            const lane = this.pc.createDataChannel(label, { ordered: true });
+            this.attachParallelLane(lane);
+          }
           const offer = await this.pc.createOffer();
           await this.pc.setLocalDescription(offer);
           if (offer.sdp) {
@@ -377,7 +399,13 @@ export class DropMeshPeer {
     };
 
     pc.ondatachannel = (event) => {
-      this.attachDataChannel(event.channel);
+      if (event.channel.label === 'dropmesh-data') {
+        this.attachDataChannel(event.channel);
+      } else if (
+        (PARALLEL_LANE_LABELS as readonly string[]).includes(event.channel.label)
+      ) {
+        this.attachParallelLane(event.channel);
+      }
     };
 
     pc.oniceconnectionstatechange = () => {
@@ -453,6 +481,19 @@ export class DropMeshPeer {
         void event.data.arrayBuffer().then((buf) => this.callbacks.onBinaryMessage(buf));
       }
     };
+  }
+
+  private attachParallelLane(lane: RTCDataChannel): void {
+    lane.binaryType = 'arraybuffer';
+    lane.bufferedAmountLowThreshold = LOW_WATER_MARK;
+    lane.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) {
+        this.callbacks.onBinaryMessage(event.data);
+      } else if (event.data instanceof Blob) {
+        void event.data.arrayBuffer().then((buf) => this.callbacks.onBinaryMessage(buf));
+      }
+    };
+    this.parallelLanes.push(lane);
   }
 
   private async detectTransportMode(): Promise<void> {
@@ -544,6 +585,11 @@ export class DropMeshPeer {
   }
 
   private closePeerOnly(): void {
+    for (const lane of this.parallelLanes) {
+      lane.onmessage = null;
+      lane.close();
+    }
+    this.parallelLanes = [];
     if (this.dc) {
       this.dc.onopen = null;
       this.dc.onclose = null;

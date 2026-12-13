@@ -29,6 +29,7 @@ export type ControlMessage =
       saltB64?: string;
     }
   | { type: 'file-accept'; fileId: string }
+  | { type: 'file-resume-offset'; fileId: string; offsetBytes: number; nextChunkIndex: number }
   | { type: 'file-pause'; fileId: string }
   | { type: 'file-resume'; fileId: string }
   | { type: 'file-cancel'; fileId: string; reason?: string }
@@ -156,6 +157,27 @@ export function parseControlMessage(raw: string): ControlMessage | null {
     case 'file-resume': {
       if (typeof msg.fileId !== 'string' || !FILE_ID_REGEX.test(msg.fileId)) return null;
       return { type: msg.type, fileId: msg.fileId };
+    }
+
+    case 'file-resume-offset': {
+      if (
+        typeof msg.fileId !== 'string' ||
+        !FILE_ID_REGEX.test(msg.fileId) ||
+        typeof msg.offsetBytes !== 'number' ||
+        !Number.isSafeInteger(msg.offsetBytes) ||
+        msg.offsetBytes < 0 ||
+        typeof msg.nextChunkIndex !== 'number' ||
+        !Number.isSafeInteger(msg.nextChunkIndex) ||
+        msg.nextChunkIndex < 0
+      ) {
+        return null;
+      }
+      return {
+        type: 'file-resume-offset',
+        fileId: msg.fileId,
+        offsetBytes: msg.offsetBytes,
+        nextChunkIndex: msg.nextChunkIndex,
+      };
     }
 
     case 'file-cancel': {

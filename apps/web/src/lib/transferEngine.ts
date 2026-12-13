@@ -18,6 +18,7 @@ import {
   encodeChunkFrame,
   generateFileId,
   type ControlMessage,
+  type DecodedChunkFrame,
 } from './protocol';
 import { Sha256Hasher } from './sha256';
 import type { DropMeshPeer } from './webrtc';
@@ -27,6 +28,35 @@ const MAX_CLIPBOARD_ITEMS = 100;
 const MAX_CLIPBOARD_TEXT_LEN = 64 * 1024;
 const MAX_CONCURRENT_INCOMING = 8;
 const MAX_RETAINED_BLOB_URLS = 20;
+const MAX_REORDER_WINDOW = 64;
+const PARALLEL_THRESHOLD_BYTES = 1024 * 1024; // Use parallel lanes for files >= 1 MB
+const MAX_IMAGE_PREVIEW_BYTES = 15 * 1024 * 1024;
+const MAX_TEXT_PREVIEW_BYTES = 256 * 1024;
+
+const SAFE_IMAGE_EXTS: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+};
+
+const SAFE_TEXT_EXTS = new Set([
+  'txt', 'md', 'markdown', 'json', 'csv', 'log', 'ts', 'tsx', 'js', 'jsx',
+  'py', 'rs', 'go', 'yml', 'yaml', 'toml', 'css', 'sh', 'sql', 'env',
+]);
+
+function detectSafePreviewKind(filename: string, size: number): { kind: 'image'; mime: string } | { kind: 'text' } | null {
+  const ext = filename.split('.').pop()?.toLowerCase() ?? '';
+  if (ext in SAFE_IMAGE_EXTS && size > 0 && size <= MAX_IMAGE_PREVIEW_BYTES) {
+    return { kind: 'image', mime: SAFE_IMAGE_EXTS[ext] };
+  }
+  if (SAFE_TEXT_EXTS.has(ext) && size > 0 && size <= MAX_TEXT_PREVIEW_BYTES) {
+    return { kind: 'text' };
+  }
+  return null;
+}
 
 const aadEncoder = new TextEncoder();
 
@@ -60,7 +90,11 @@ export interface TransferItem {
   verified: boolean | null;
   error: string | null;
   downloadUrl: string | null;
+  previewKind: 'image' | 'text' | null;
+  previewUrl: string | null;
+  previewText: string | null;
   savedToDisk: boolean;
+  lanesUsed: number;
   createdAt: number;
 }
 
@@ -77,6 +111,8 @@ interface OutgoingJob {
   fileId: string;
   file: File;
   accepted: boolean;
+  resumeOffsetBytes: number;
+  resumeChunkIndex: number;
   acceptResolver: (() => void) | null;
   paused: boolean;
   cancelled: boolean;
@@ -103,6 +139,7 @@ interface IncomingState {
   aesKeyPromise: Promise<CryptoKey> | null;
   hasher: Sha256Hasher;
   chunks: Array<Uint8Array>;
+  pendingChunks: Map<number, DecodedChunkFrame>;
   bufferedBytes: number;
   writableStream: FileSystemWritableFileStream | null;
   bytesReceived: number;
@@ -124,6 +161,7 @@ interface FilePickerWindow extends Window {
 export interface TransferEngineCallbacks {
   onTransfersChange: (items: TransferItem[]) => void;
   onClipboardChange: (items: ClipboardItem[]) => void;
+  onEvent?: (kind: 'offer' | 'complete' | 'clipboard', detail: string) => void;
 }
 
 export class TransferEngine {
@@ -170,7 +208,11 @@ export class TransferEngine {
         verified: null,
         error: null,
         downloadUrl: null,
+        previewKind: null,
+        previewUrl: null,
+        previewText: null,
         savedToDisk: false,
+        lanesUsed: 1,
         createdAt: Date.now(),
       };
       this.transfers.set(fileId, item);
@@ -178,6 +220,8 @@ export class TransferEngine {
         fileId,
         file,
         accepted: false,
+        resumeOffsetBytes: 0,
+        resumeChunkIndex: 0,
         acceptResolver: null,
         paused: false,
         cancelled: false,
@@ -241,6 +285,7 @@ export class TransferEngine {
       aesKeyPromise,
       hasher: new Sha256Hasher(),
       chunks: [],
+      pendingChunks: new Map(),
       bufferedBytes: 0,
       writableStream: null,
       bytesReceived: 0,
@@ -299,6 +344,15 @@ export class TransferEngine {
 
     this.updateTransfer(fileId, { status: 'transferring' });
     this.peer.sendControl({ type: 'file-resume', fileId });
+    const inc = this.incomingStates.get(fileId);
+    if (inc && inc.bytesReceived > 0) {
+      this.peer.sendControl({
+        type: 'file-resume-offset',
+        fileId,
+        offsetBytes: inc.bytesReceived,
+        nextChunkIndex: inc.chunksReceived,
+      });
+    }
   }
 
   cancelTransfer(fileId: string): void {
@@ -404,6 +458,9 @@ export class TransferEngine {
       ...this.clipboardItems,
     ].slice(0, MAX_CLIPBOARD_ITEMS);
     this.callbacks.onClipboardChange(this.clipboardItems);
+    if (!error) {
+      this.callbacks.onEvent?.('clipboard', 'New clipboard snippet');
+    }
   }
 
   handleControlMessage(msg: ControlMessage): void {
@@ -453,7 +510,11 @@ export class TransferEngine {
             verified: false,
             error: 'Blocked unencrypted transfer because Passphrase Lock is enabled.',
             downloadUrl: null,
+            previewKind: null,
+            previewUrl: null,
+            previewText: null,
             savedToDisk: false,
+            lanesUsed: 1,
             createdAt: Date.now(),
           });
           this.emitTransfers();
@@ -507,7 +568,11 @@ export class TransferEngine {
           verified: null,
           error: null,
           downloadUrl: null,
+          previewKind: null,
+          previewUrl: null,
+          previewText: null,
           savedToDisk: false,
+          lanesUsed: 1,
           createdAt: Date.now(),
         };
         this.transfers.set(msg.fileId, item);
@@ -521,6 +586,7 @@ export class TransferEngine {
           saltBytes,
         });
         this.emitTransfers();
+        this.callbacks.onEvent?.('offer', safeName);
         break;
       }
 
@@ -530,6 +596,21 @@ export class TransferEngine {
         job.accepted = true;
         job.acceptResolver?.();
         job.acceptResolver = null;
+        break;
+      }
+
+      case 'file-resume-offset': {
+        const job = this.outgoingJobs.get(msg.fileId);
+        if (!job || job.cancelled) return;
+        if (msg.offsetBytes <= job.file.size) {
+          job.resumeOffsetBytes = msg.offsetBytes;
+          job.resumeChunkIndex = msg.nextChunkIndex;
+        }
+        if (!job.accepted) {
+          job.accepted = true;
+          job.acceptResolver?.();
+          job.acceptResolver = null;
+        }
         break;
       }
 
@@ -637,49 +718,61 @@ export class TransferEngine {
     inc.processingChain = inc.processingChain.then(async () => {
       if (inc.cancelled) return;
       try {
-        // Enforce strict monotonic chunk ordering
-        if (decoded.chunkIndex !== inc.chunksReceived) {
+        // Bounded reorder window supporting parallel DataChannel lanes while preserving
+        // strict duplicate and out-of-window rejection
+        if (
+          decoded.chunkIndex < inc.chunksReceived ||
+          decoded.chunkIndex >= inc.chunksReceived + MAX_REORDER_WINDOW ||
+          inc.pendingChunks.has(decoded.chunkIndex)
+        ) {
           throw new Error('Unexpected chunk index (out-of-order or duplicate chunk).');
         }
 
-        // Enforce offer-level encryption invariant (never trust per-chunk plaintext downgrade)
-        let plainBytes = decoded.payload;
-        if (inc.encrypted) {
-          if (!decoded.encrypted || !inc.aesKeyPromise || !decoded.iv) {
-            throw new Error('Expected AES-256-GCM encrypted chunk for Passphrase-Locked transfer.');
-          }
-          const key = await inc.aesKeyPromise;
-          plainBytes = await decryptBytes(
-            key,
-            decoded.iv,
-            decoded.payload,
-            buildChunkAad(inc.fileId, decoded.chunkIndex),
-          );
-        } else if (decoded.encrypted) {
-          throw new Error('Unexpected encrypted chunk for unencrypted transfer.');
-        }
+        inc.pendingChunks.set(decoded.chunkIndex, decoded);
 
-        // Enforce declared file size bound
-        if (inc.bytesReceived + plainBytes.byteLength > inc.size) {
-          throw new Error('Incoming transfer exceeded declared file size.');
-        }
+        while (inc.pendingChunks.has(inc.chunksReceived)) {
+          const nextFrame = inc.pendingChunks.get(inc.chunksReceived)!;
+          inc.pendingChunks.delete(inc.chunksReceived);
 
-        inc.hasher.update(plainBytes);
-        if (inc.writableStream) {
-          await inc.writableStream.write(plainBytes as unknown as BufferSource);
-        } else {
-          if (this.totalBufferedBytes + plainBytes.byteLength > MAX_IN_MEMORY_BYTES) {
-            throw new Error(
-              'In-memory buffer limit (100 MB) exceeded. Use "Stream to disk" for large files.',
+          // Enforce offer-level encryption invariant (never trust per-chunk plaintext downgrade)
+          let plainBytes = nextFrame.payload;
+          if (inc.encrypted) {
+            if (!nextFrame.encrypted || !inc.aesKeyPromise || !nextFrame.iv) {
+              throw new Error('Expected AES-256-GCM encrypted chunk for Passphrase-Locked transfer.');
+            }
+            const key = await inc.aesKeyPromise;
+            plainBytes = await decryptBytes(
+              key,
+              nextFrame.iv,
+              nextFrame.payload,
+              buildChunkAad(inc.fileId, nextFrame.chunkIndex),
             );
+          } else if (nextFrame.encrypted) {
+            throw new Error('Unexpected encrypted chunk for unencrypted transfer.');
           }
-          inc.chunks.push(plainBytes);
-          inc.bufferedBytes += plainBytes.byteLength;
-          this.totalBufferedBytes += plainBytes.byteLength;
-        }
 
-        inc.bytesReceived += plainBytes.byteLength;
-        inc.chunksReceived += 1;
+          // Enforce declared file size bound
+          if (inc.bytesReceived + plainBytes.byteLength > inc.size) {
+            throw new Error('Incoming transfer exceeded declared file size.');
+          }
+
+          inc.hasher.update(plainBytes);
+          if (inc.writableStream) {
+            await inc.writableStream.write(plainBytes as unknown as BufferSource);
+          } else {
+            if (this.totalBufferedBytes + plainBytes.byteLength > MAX_IN_MEMORY_BYTES) {
+              throw new Error(
+                'In-memory buffer limit (100 MB) exceeded. Use "Stream to disk" for large files.',
+              );
+            }
+            inc.chunks.push(plainBytes);
+            inc.bufferedBytes += plainBytes.byteLength;
+            this.totalBufferedBytes += plainBytes.byteLength;
+          }
+
+          inc.bytesReceived += plainBytes.byteLength;
+          inc.chunksReceived += 1;
+        }
 
         const now = performance.now();
         const elapsedSec = (now - inc.lastTickTime) / 1000;
@@ -764,6 +857,9 @@ export class TransferEngine {
       if (item.downloadUrl) {
         URL.revokeObjectURL(item.downloadUrl);
       }
+      if (item.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
     }
     this.transfers.clear();
     this.outgoingJobs.clear();
@@ -782,6 +878,7 @@ export class TransferEngine {
       inc.bufferedBytes = 0;
     }
     inc.chunks = [];
+    inc.pendingChunks.clear();
   }
 
   private failIncomingFinalization(inc: IncomingState, error: string, reason: string): void {
@@ -828,6 +925,9 @@ export class TransferEngine {
     }
 
     let downloadUrl: string | null = null;
+    let previewKind: 'image' | 'text' | null = null;
+    let previewUrl: string | null = null;
+    let previewText: string | null = null;
     let savedToDisk = false;
 
     if (inc.writableStream) {
@@ -839,6 +939,19 @@ export class TransferEngine {
         type: 'application/octet-stream',
       });
       downloadUrl = URL.createObjectURL(blob);
+
+      // Build safe preview ONLY for allowlisted non-executable image/text formats
+      const previewSpec = detectSafePreviewKind(inc.name, inc.bytesReceived);
+      if (previewSpec?.kind === 'image') {
+        previewKind = 'image';
+        const imgBlob = new Blob(inc.chunks as unknown as BlobPart[], { type: previewSpec.mime });
+        previewUrl = URL.createObjectURL(imgBlob);
+      } else if (previewSpec?.kind === 'text') {
+        previewKind = 'text';
+        const decoder = new TextDecoder('utf-8', { fatal: false });
+        previewText = inc.chunks.map((c) => decoder.decode(c, { stream: true })).join('') + decoder.decode();
+      }
+
       this.releaseIncomingBuffers(inc);
 
       this.retainedBlobIds.push(inc.fileId);
@@ -848,7 +961,12 @@ export class TransferEngine {
         const oldItem = this.transfers.get(oldestId);
         if (oldItem?.downloadUrl) {
           URL.revokeObjectURL(oldItem.downloadUrl);
-          this.transfers.set(oldestId, { ...oldItem, downloadUrl: null });
+        }
+        if (oldItem?.previewUrl) {
+          URL.revokeObjectURL(oldItem.previewUrl);
+        }
+        if (oldItem) {
+          this.transfers.set(oldestId, { ...oldItem, downloadUrl: null, previewUrl: null });
         }
       }
     }
@@ -863,6 +981,9 @@ export class TransferEngine {
       sha256: actualSha256,
       verified: true,
       downloadUrl,
+      previewKind,
+      previewUrl,
+      previewText,
       savedToDisk,
     });
 
@@ -871,6 +992,7 @@ export class TransferEngine {
       fileId: inc.fileId,
       verified: true,
     });
+    this.callbacks.onEvent?.('complete', inc.name);
   }
 
   private async processOutgoingQueue(): Promise<void> {
@@ -943,13 +1065,29 @@ export class TransferEngine {
     }
     if (job.cancelled) return;
 
-    this.updateTransfer(fileId, { status: 'transferring' });
+    const openChannels =
+      file.size >= PARALLEL_THRESHOLD_BYTES && typeof this.peer.getOpenBinaryChannels === 'function'
+        ? this.peer.getOpenBinaryChannels()
+        : [dc];
+    const channels = openChannels.length > 0 ? openChannels : [dc];
+    this.updateTransfer(fileId, { status: 'transferring', lanesUsed: channels.length });
 
     const hasher = new Sha256Hasher();
-    let offset = 0;
-    let chunkIndex = 0;
+    // If resuming from a receiver checkpoint, hash skipped bytes locally so final SHA-256 matches
+    if (job.resumeOffsetBytes > 0) {
+      let skipOffset = 0;
+      while (skipOffset < job.resumeOffsetBytes) {
+        const skipEnd = Math.min(skipOffset + CHUNK_SIZE, job.resumeOffsetBytes);
+        const skipBuf = await file.slice(skipOffset, skipEnd).arrayBuffer();
+        hasher.update(new Uint8Array(skipBuf));
+        skipOffset = skipEnd;
+      }
+    }
+
+    let offset = job.resumeOffsetBytes;
+    let chunkIndex = job.resumeChunkIndex;
     let lastTickTime = performance.now();
-    let lastTickBytes = 0;
+    let lastTickBytes = offset;
     let emaSpeed = 0;
 
     while (offset < file.size) {
@@ -964,7 +1102,15 @@ export class TransferEngine {
         if (job.cancelled) return;
       }
 
-      if (dc.readyState !== 'open') {
+      // Select open channel with the lowest bufferedAmount across parallel lanes
+      let activeChannel = channels[0];
+      for (const ch of channels) {
+        if (ch.readyState === 'open' && ch.bufferedAmount < activeChannel.bufferedAmount) {
+          activeChannel = ch;
+        }
+      }
+
+      if (activeChannel.readyState !== 'open') {
         this.updateTransfer(fileId, {
           status: 'error',
           speedBytesPerSec: 0,
@@ -974,8 +1120,8 @@ export class TransferEngine {
         return;
       }
 
-      if (dc.bufferedAmount > HIGH_WATER_MARK) {
-        await this.waitForBufferDrain(dc, job);
+      if (activeChannel.bufferedAmount > HIGH_WATER_MARK) {
+        await this.waitForBufferDrain(activeChannel, job);
         if (job.cancelled) return;
       }
 
@@ -996,7 +1142,7 @@ export class TransferEngine {
         frame = encodeChunkFrame({ fileId, chunkIndex, payload: plainBytes });
       }
 
-      if (dc.readyState !== 'open') {
+      if (activeChannel.readyState !== 'open') {
         this.updateTransfer(fileId, {
           status: 'error',
           speedBytesPerSec: 0,
@@ -1006,7 +1152,7 @@ export class TransferEngine {
         return;
       }
 
-      dc.send(frame);
+      activeChannel.send(frame);
       offset = end;
       chunkIndex += 1;
 
@@ -1127,6 +1273,9 @@ export class TransferEngine {
       ...this.clipboardItems,
     ].slice(0, MAX_CLIPBOARD_ITEMS);
     this.callbacks.onClipboardChange(this.clipboardItems);
+    if (!error) {
+      this.callbacks.onEvent?.('clipboard', 'New clipboard snippet');
+    }
   }
 
   private updateTransfer(fileId: string, patch: Partial<TransferItem>): void {
