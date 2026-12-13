@@ -3,31 +3,18 @@
  * dropping WebRTC DataChannels during active file transfers.
  */
 
-interface WakeLockSentinelLike {
-  released: boolean;
-  release: () => Promise<void>;
-}
-
-interface NavigatorWithWakeLock extends Navigator {
-  wakeLock?: {
-    request: (type: 'screen') => Promise<WakeLockSentinelLike>;
-  };
-}
-
 export class WakeLockController {
-  private sentinel: WakeLockSentinelLike | null = null;
+  private sentinel: WakeLockSentinel | null = null;
   private wanted = false;
 
   async setActive(active: boolean): Promise<boolean> {
     this.wanted = active;
-    if (typeof navigator === 'undefined') return false;
-    const wl = (navigator as NavigatorWithWakeLock).wakeLock;
-    if (!wl) return false;
+    if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return false;
 
     if (active) {
       if (this.sentinel && !this.sentinel.released) return true;
       try {
-        this.sentinel = await wl.request('screen');
+        this.sentinel = await navigator.wakeLock.request('screen');
         return true;
       } catch {
         return false;

@@ -22,6 +22,7 @@ import { formatBytes, formatEta, formatSpeed, normalizeRoomCode, sanitizeFilenam
 import { TransferEngine, type ClipboardItem, type TransferItem } from './transferEngine';
 import type { DropMeshPeer } from './webrtc';
 import { buildFolderZip, crc32 } from './zipBuilder';
+import { deriveEmojiSas, extractSdpFingerprint, parsePairingPayload } from './sas';
 
 function createMockPeer() {
   const sentControls: unknown[] = [];
@@ -360,5 +361,38 @@ describe('Folder Drop ZIP builder & parallel lane chunk reordering', () => {
     expect(item?.verified).toBe(true);
     expect(item?.previewKind).toBe('text');
     expect(item?.previewText).toBe('Hello Parallel!');
+
+    engine.clearCompleted();
+    expect(transfers).toHaveLength(0);
+  });
+});
+
+describe('Emoji SAS derivation & QR pairing payload parser', () => {
+  it('derives identical 4-emoji SAS symmetrically regardless of peer order', () => {
+    const sdpA = 'v=0\r\na=fingerprint:sha-256 AA:BB:CC:DD:EE:FF\r\n';
+    const sdpB = 'v=0\r\na=fingerprint:sha-256 11:22:33:44:55:66\r\n';
+
+    const fpA = extractSdpFingerprint(sdpA);
+    const fpB = extractSdpFingerprint(sdpB);
+    expect(fpA).toBe('AA:BB:CC:DD:EE:FF');
+    expect(fpB).toBe('11:22:33:44:55:66');
+
+    const sasAB = deriveEmojiSas(fpA, fpB);
+    const sasBA = deriveEmojiSas(fpB, fpA);
+    expect(sasAB).not.toBeNull();
+    expect(sasAB).toEqual(sasBA);
+    expect(sasAB?.emojis).toHaveLength(4);
+    expect(sasAB?.shortHex).toMatch(/^[0-9A-F]{6}$/);
+  });
+
+  it('extracts roomCode and #key fragment from QR pairing URLs', () => {
+    expect(parsePairingPayload('https://dropmesh.app/?room=DRP-74K9-M2P8#key=MySecretKey')).toEqual({
+      roomCode: 'DRP-74K9-M2P8',
+      key: 'MySecretKey',
+    });
+    expect(parsePairingPayload('DRP-74K9-M2P8')).toEqual({
+      roomCode: 'DRP-74K9-M2P8',
+      key: null,
+    });
   });
 });
