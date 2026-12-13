@@ -46,7 +46,7 @@ DropMesh/
 
 ## Key Features
 
-- **Instant Room Pairing:** Generates short, unambiguous room codes (`DRP-74K9`), shareable URLs (`/?room=DRP-74K9`), and scannable QR codes for instant mobile pairing.
+- **Instant Room Pairing:** Generates 40-bit unambiguous room codes (`DRP-74K9-M2P8`), shareable URLs (`/?room=DRP-74K9-M2P8`), and scannable QR codes for instant mobile pairing.
 - **High-Speed Chunked P2P Engine:** Streams files in **64 KB** ordered binary chunks over `RTCDataChannel` with proper `bufferedAmount` / `bufferedAmountLowThreshold` backpressure so multi-hundred-MB transfers stay fast and memory-safe.
 - **Pause / Resume / Cancel:** Transfer controls synced bidirectionally between peers.
 - **Streaming SHA-256 Integrity Check:** Incremental FIPS 180-4 SHA-256 hashing on both sender and receiver verifies every byte before saving and displays a **Verified** badge.
@@ -110,11 +110,14 @@ npm run build
 3. **Start Command:** `npm start`
 4. **Health Check Path:** `/health`
 5. **Environment Variables:**
+   - `NODE_ENV=production` (enforces fail-closed `ALLOWED_ORIGINS`)
    - `ALLOWED_ORIGINS=https://your-dropmesh-domain.vercel.app`
+   - `TRUST_PROXY=true` (behind Render/Railway single-hop proxy)
    - `ROOM_TTL_MS=600000`
    - `RATE_LIMIT_WINDOW_MS=60000`
    - `RATE_LIMIT_MAX_CONNECTIONS=30`
    - `RATE_LIMIT_MAX_MESSAGES=120`
+   - `RATE_LIMIT_MAX_FAILED_JOINS=10`
 
 ### Frontend (`apps/web`) on Vercel
 

@@ -400,7 +400,7 @@ export class TransferEngine {
     }
 
     this.clipboardItems = [
-      { id, direction: 'outgoing', text: trimmed, encrypted, timestamp },
+      { id, direction: 'outgoing' as const, text: trimmed, encrypted, timestamp },
       ...this.clipboardItems,
     ].slice(0, MAX_CLIPBOARD_ITEMS);
     this.callbacks.onClipboardChange(this.clipboardItems);
@@ -1084,7 +1084,7 @@ export class TransferEngine {
       this.clipboardItems = [
         {
           id: msg.id,
-          direction: 'incoming',
+          direction: 'incoming' as const,
           text: '',
           encrypted: false,
           timestamp: msg.timestamp,
@@ -1118,7 +1118,7 @@ export class TransferEngine {
     this.clipboardItems = [
       {
         id: msg.id,
-        direction: 'incoming',
+        direction: 'incoming' as const,
         text,
         encrypted: msg.encrypted,
         timestamp: msg.timestamp,

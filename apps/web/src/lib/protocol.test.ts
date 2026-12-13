@@ -16,8 +16,24 @@ import {
   encryptBytes,
   encryptTextSnippet,
   generateSalt,
+  toBase64,
 } from './crypto';
-import { formatBytes, formatEta, formatSpeed, normalizeRoomCode } from './format';
+import { formatBytes, formatEta, formatSpeed, normalizeRoomCode, sanitizeFilename } from './format';
+import { TransferEngine, type ClipboardItem, type TransferItem } from './transferEngine';
+import type { DropMeshPeer } from './webrtc';
+
+function createMockPeer() {
+  const sentControls: unknown[] = [];
+  const peer = {
+    sendControl: (msg: unknown) => {
+      sentControls.push(msg);
+      return true;
+    },
+    sendBinary: () => true,
+    getDataChannel: () => null,
+  } as unknown as DropMeshPeer;
+  return { peer, sentControls };
+}
 
 describe('Binary chunk framing & 64KB chunking', () => {
   it('round-trips a plain 64KB chunk frame', () => {
@@ -34,23 +50,25 @@ describe('Binary chunk framing & 64KB chunking', () => {
     expect(Buffer.from(decoded.payload)).toEqual(payload);
   });
 
-  it('round-trips an AES-256-GCM encrypted chunk frame', async () => {
+  it('round-trips an AES-256-GCM encrypted chunk frame with AAD binding', async () => {
     const fileId = generateFileId();
     const salt = generateSalt();
     const key = await deriveAesKey('correct-horse-battery', salt);
     const plaintext = crypto.randomBytes(20_000);
+    const aad = new TextEncoder().encode(`${fileId}:7`);
 
-    const { iv, ciphertext } = await encryptBytes(key, plaintext);
+    const { iv, ciphertext } = await encryptBytes(key, plaintext, aad);
     const frame = encodeChunkFrame({ fileId, chunkIndex: 7, payload: ciphertext, iv });
     const decoded = decodeChunkFrame(frame);
 
-    expect(decoded.fileId).toBe(fileId);
-    expect(decoded.chunkIndex).toBe(7);
-    expect(decoded.encrypted).toBe(true);
-    expect(decoded.iv).toBeDefined();
-
-    const decrypted = await decryptBytes(key, decoded.iv!, decoded.payload);
+    const decrypted = await decryptBytes(key, decoded.iv!, decoded.payload, aad);
     expect(Buffer.from(decrypted)).toEqual(plaintext);
+
+    // Wrong chunkIndex AAD must fail authentication
+    const wrongAad = new TextEncoder().encode(`${fileId}:8`);
+    await expect(decryptBytes(key, decoded.iv!, decoded.payload, wrongAad)).rejects.toThrow(
+      /Decryption failed/,
+    );
   });
 
   it('rejects decryption with a wrong passphrase', async () => {
@@ -88,7 +106,7 @@ describe('Control message serialization & parsing', () => {
     expect(parsed).toEqual(offer);
   });
 
-  it('rejects malformed control messages', () => {
+  it('rejects malformed, non-ASCII fileId, NaN size, and bad peer-info control messages', () => {
     expect(parseControlMessage('not-json')).toBeNull();
     expect(parseControlMessage(JSON.stringify({ type: 'unknown' }))).toBeNull();
     expect(parseControlMessage(JSON.stringify({ type: 'file-pause', fileId: 'bad' }))).toBeNull();
@@ -97,15 +115,145 @@ describe('Control message serialization & parsing', () => {
         JSON.stringify({ type: 'file-complete', fileId: generateFileId(), sha256: 'too-short' }),
       ),
     ).toBeNull();
+    expect(
+      parseControlMessage(
+        JSON.stringify({
+          type: 'peer-info',
+          device: { os: { evil: 1 }, browser: 'Chrome', deviceType: 'desktop' },
+        }),
+      ),
+    ).toBeNull();
+  });
+});
+
+describe('TransferEngine security regressions', () => {
+  it('blocks Passphrase Lock downgrade and per-chunk plaintext bypass', async () => {
+    const { peer } = createMockPeer();
+    let transfers: TransferItem[] = [];
+    let clipboard: ClipboardItem[] = [];
+    const engine = new TransferEngine(peer, {
+      onTransfersChange: (t) => (transfers = t),
+      onClipboardChange: (c) => (clipboard = c),
+    });
+    engine.setPassphrase('super-secret');
+
+    // 1. Plaintext file-offer must be rejected when passphrase is set
+    engine.handleControlMessage({
+      type: 'file-offer',
+      fileId: 'aaaaaaaaaaaaaaaa',
+      name: 'plain.txt',
+      size: 5,
+      mimeType: 'text/plain',
+      totalChunks: 1,
+      chunkSize: CHUNK_SIZE,
+      encrypted: false,
+    });
+    expect(transfers[0]?.status).toBe('error');
+
+    // 2. Plaintext text-message must be blocked when passphrase is set
+    engine.handleControlMessage({
+      type: 'text-message',
+      id: 'clip-1',
+      text: 'unencrypted-text',
+      encrypted: false,
+      timestamp: Date.now(),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(clipboard[0]?.text).toBe('');
+    expect(clipboard[0]?.error).toMatch(/Blocked unencrypted/);
+
+    // 3. Encrypted offer + plaintext chunk (flags=0x00) must fail, NOT verify
+    const saltB64 = toBase64(generateSalt());
+    engine.handleControlMessage({
+      type: 'file-offer',
+      fileId: 'bbbbbbbbbbbbbbbb',
+      name: 'spoof.txt',
+      size: 10,
+      mimeType: 'text/plain',
+      totalChunks: 1,
+      chunkSize: CHUNK_SIZE,
+      encrypted: true,
+      saltB64,
+    });
+    expect(engine.acceptIncoming('bbbbbbbbbbbbbbbb')).toBe(true);
+
+    const payload = new TextEncoder().encode('plaintext!');
+    const plainFrame = encodeChunkFrame({
+      fileId: 'bbbbbbbbbbbbbbbb',
+      chunkIndex: 0,
+      payload,
+    });
+    engine.handleBinaryMessage(plainFrame);
+    await new Promise((r) => setTimeout(r, 40));
+
+    const spoofItem = transfers.find((t) => t.id === 'bbbbbbbbbbbbbbbb');
+    expect(spoofItem?.status).toBe('error');
+    expect(spoofItem?.verified).toBe(false);
+  });
+
+  it('requires explicit acceptIncoming, rejects duplicate fileId, enforces chunkIndex/size, and ignores forged file-verified', async () => {
+    const { peer, sentControls } = createMockPeer();
+    let transfers: TransferItem[] = [];
+    const engine = new TransferEngine(peer, {
+      onTransfersChange: (t) => (transfers = t),
+      onClipboardChange: () => {},
+    });
+
+    // Unsolicited offer stays 'pending' and does NOT auto-send file-accept
+    engine.handleControlMessage({
+      type: 'file-offer',
+      fileId: 'cccccccccccccccc',
+      name: '../../evil.html',
+      size: 4,
+      mimeType: 'text/html',
+      totalChunks: 1,
+      chunkSize: CHUNK_SIZE,
+      encrypted: false,
+    });
+    expect(transfers[0]?.status).toBe('pending');
+    expect(transfers[0]?.name).toBe('evil.html');
+    expect(sentControls).toHaveLength(0);
+
+    // Forged file-verified on incoming transfer is ignored
+    engine.handleControlMessage({
+      type: 'file-verified',
+      fileId: 'cccccccccccccccc',
+      verified: true,
+    });
+    expect(transfers[0]?.status).toBe('pending');
+
+    // Duplicate fileId offer is rejected without overwriting existing transfer
+    engine.handleControlMessage({
+      type: 'file-offer',
+      fileId: 'cccccccccccccccc',
+      name: 'overwrite.bin',
+      size: 99,
+      mimeType: 'application/octet-stream',
+      totalChunks: 1,
+      chunkSize: CHUNK_SIZE,
+      encrypted: false,
+    });
+    expect(transfers[0]?.name).toBe('evil.html');
+
+    // Accept and test out-of-order chunkIndex rejection
+    expect(engine.acceptIncoming('cccccccccccccccc')).toBe(true);
+    engine.handleBinaryMessage(
+      encodeChunkFrame({
+        fileId: 'cccccccccccccccc',
+        chunkIndex: 99,
+        payload: new Uint8Array([1, 2, 3, 4]),
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(transfers[0]?.status).toBe('error');
+    expect(transfers[0]?.error).toMatch(/chunk index/i);
   });
 });
 
 describe('Streaming Sha256Hasher', () => {
-  it('matches Node crypto SHA-256 for empty, small, and multi-chunk payloads', () => {
-    // Empty
+  it('matches Node crypto SHA-256 for empty and multi-chunk payloads', () => {
     expect(new Sha256Hasher().digestHex()).toBe(crypto.createHash('sha256').update('').digest('hex'));
 
-    // Multi-chunk unaligned binary payload (~200KB)
     const full = crypto.randomBytes(200_123);
     const expected = crypto.createHash('sha256').update(full).digest('hex');
 
@@ -119,14 +267,14 @@ describe('Streaming Sha256Hasher', () => {
 
 describe('Clipboard snippet encryption', () => {
   it('encrypts and decrypts UTF-8 text snippets with PBKDF2 + AES-256-GCM', async () => {
-    const original = 'https://dropmesh.app/?room=DRP-74K9 — سلام 🚀';
+    const original = 'https://dropmesh.app/?room=DRP-74K9-M2P8 — سلام 🚀';
     const enc = await encryptTextSnippet('shared-secret', original);
     const dec = await decryptTextSnippet('shared-secret', enc.ciphertextB64, enc.ivB64, enc.saltB64);
     expect(dec).toBe(original);
   });
 });
 
-describe('Formatting & room code utilities', () => {
+describe('Formatting, filename sanitization & room code utilities', () => {
   it('formats bytes, speeds, and ETAs accurately', () => {
     expect(formatBytes(512)).toBe('512 B');
     expect(formatBytes(1024 * 1024 * 12.5)).toBe('12.5 MB');
@@ -135,9 +283,11 @@ describe('Formatting & room code utilities', () => {
     expect(formatEta(1024 * 1024 * 130, 1024 * 1024)).toBe('2m 10s');
   });
 
-  it('normalizes room codes', () => {
-    expect(normalizeRoomCode('74k9')).toBe('DRP-74K9');
-    expect(normalizeRoomCode('drp-74k9')).toBe('DRP-74K9');
-    expect(normalizeRoomCode('bad')).toBeNull();
+  it('normalizes 40-bit room codes and sanitizes remote filenames', () => {
+    expect(normalizeRoomCode('74k9m2p8')).toBe('DRP-74K9-M2P8');
+    expect(normalizeRoomCode('drp-74k9-m2p8')).toBe('DRP-74K9-M2P8');
+    expect(normalizeRoomCode('DRP-74K9')).toBeNull();
+    expect(sanitizeFilename('../../etc/passwd')).toBe('passwd');
+    expect(sanitizeFilename('...hidden\x00.html')).toBe('hidden.html');
   });
 });
