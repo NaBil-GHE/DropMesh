@@ -38,6 +38,9 @@ export function DropMeshApp() {
 
   useEffect(() => {
     setLocalDevice(detectDeviceInfo());
+    if (initialRoomParam && typeof window !== 'undefined') {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
     const stored = window.localStorage.getItem('dropmesh-theme');
     if (stored === 'light' || stored === 'dark') {
       setTheme(stored);
@@ -151,6 +154,8 @@ export function DropMeshApp() {
             transfers={transfers}
             clipboardItems={clipboardItems}
             onSendFiles={(files) => engineRef.current?.enqueueFiles(files)}
+            onAcceptIncoming={(id) => engineRef.current?.acceptIncoming(id)}
+            onDeclineIncoming={(id) => engineRef.current?.declineIncoming(id)}
             onPause={(id) => engineRef.current?.pauseTransfer(id)}
             onResume={(id) => engineRef.current?.resumeTransfer(id)}
             onCancel={(id) => engineRef.current?.cancelTransfer(id)}

@@ -100,7 +100,7 @@ export function PairingWorkspace({
     e.preventDefault();
     const normalized = normalizeRoomCode(joinInput);
     if (!normalized) {
-      setJoinValidationError('Enter a valid room code like DRP-74K9.');
+      setJoinValidationError('Enter a valid room code like DRP-74K9-M2P8.');
       return;
     }
     setJoinValidationError(null);
@@ -324,7 +324,7 @@ export function PairingWorkspace({
                     setJoinInput(formatRoomCodeInput(e.target.value));
                     if (joinValidationError) setJoinValidationError(null);
                   }}
-                  placeholder="DRP-74K9"
+                  placeholder="DRP-74K9-M2P8"
                   autoComplete="off"
                   spellCheck={false}
                   className="w-full px-3.5 py-3 rounded-lg bg-[var(--bg-well)] border border-[var(--border-subtle)] focus:border-[var(--accent)] font-mono-num text-lg tracking-wider text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors"

@@ -31,6 +31,8 @@ interface TransferWorkspaceProps {
   transfers: TransferItem[];
   clipboardItems: ClipboardItem[];
   onSendFiles: (files: File[]) => void;
+  onAcceptIncoming: (fileId: string) => void;
+  onDeclineIncoming: (fileId: string) => void;
   onPause: (fileId: string) => void;
   onResume: (fileId: string) => void;
   onCancel: (fileId: string) => void;
@@ -48,6 +50,8 @@ export function TransferWorkspace({
   transfers,
   clipboardItems,
   onSendFiles,
+  onAcceptIncoming,
+  onDeclineIncoming,
   onPause,
   onResume,
   onCancel,
@@ -295,6 +299,12 @@ export function TransferWorkspace({
                                   <span>ETA {formatEta(remainingBytes, item.speedBytesPerSec)}</span>
                                 </>
                               )}
+                              {item.status === 'pending' && item.direction === 'incoming' && (
+                                <span className="text-[var(--accent)]">Awaiting your approval</span>
+                              )}
+                              {item.status === 'pending' && item.direction === 'outgoing' && (
+                                <span className="text-[var(--warn)]">Waiting for peer to accept...</span>
+                              )}
                               {item.status === 'paused' && (
                                 <span className="text-[var(--warn)]">Paused</span>
                               )}
@@ -316,6 +326,27 @@ export function TransferWorkspace({
 
                         {/* Controls & Status Badges */}
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {item.direction === 'incoming' && item.status === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onAcceptIncoming(item.id)}
+                                data-testid="accept-transfer-btn"
+                                className="px-2.5 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-xs font-semibold cursor-pointer"
+                              >
+                                Accept
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeclineIncoming(item.id)}
+                                data-testid="decline-transfer-btn"
+                                className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:border-[var(--danger)]/50 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--danger)] cursor-pointer"
+                              >
+                                Decline
+                              </button>
+                            </>
+                          )}
+
                           {item.direction === 'incoming' &&
                             localSupportsFS &&
                             item.status === 'transferring' &&
@@ -378,6 +409,7 @@ export function TransferWorkspace({
                             <a
                               href={item.downloadUrl}
                               download={item.name}
+                              data-testid="save-file-btn"
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] hover:border-[var(--accent)] text-xs font-medium text-[var(--ink-primary)]"
                             >
                               <Download className="w-3.5 h-3.5" />
